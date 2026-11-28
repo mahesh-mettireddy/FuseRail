@@ -19,7 +19,7 @@ The helper takes an API path and an optional jq projection:
 skills/flagsmith-agent-canary/scripts/fs_query.sh api/v1/projects/ '.[].name'
 ```
 
-The helper invokes `flagsmith api <path> --json --jq <filter> --no-input`. Check `flagsmith api --help` when the installed CLI differs. It exits nonzero and prints an explicit offline error when the binary or credentials are unavailable.
+The helper invokes `flagsmith api <path> --json --jq <filter> --no-input` (add `--sdk` for SDK routes such as `api/v1/flags/`). Check `flagsmith api --help` when the installed CLI differs. It exits nonzero when the binary is unavailable or CLI authentication fails.
 
 ## CI safety gate
 
@@ -36,8 +36,8 @@ The gate uses `flagsmith eval <feature> --test --json --no-input`. A missing CLI
 Use the Flagsmith CLI v2 help output for the installed version before creating resources. For a multivariate flag, create the feature with control first, then add each variation with an explicit key and weight:
 
 ```text
-flagsmith feature create --value control --enabled
-flagsmith feature variant add --value <value> --key <stable-variant-key> --weight <weight>
+flagsmith feature create <feature-name> --value control --enabled
+flagsmith feature variant add <feature-name> --value <value> --key <stable-variant-key> --weight <weight>
 ```
 
 Every variation needs its own explicit `--key`; an omitted key can result in zero recorded exposures. After a flag mutation, request an immediate environment refresh in the serving application. The local Flagsmith SDK should use a server-side Environment Key, a two-second refresh interval, events enabled, and a `DefaultFlag(False, None)` failure handler.

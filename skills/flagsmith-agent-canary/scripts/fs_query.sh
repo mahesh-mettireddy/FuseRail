@@ -21,6 +21,15 @@ if ! command -v flagsmith >/dev/null 2>&1; then
   exit 2
 fi
 
+case "$endpoint" in
+  api/v1/flags/*|api/v1/flags)
+    if [ -n "$filter" ]; then
+      exec flagsmith api "$endpoint" --json --jq "$filter" --sdk --no-input
+    fi
+    exec flagsmith api "$endpoint" --json --sdk --no-input
+    ;;
+esac
+
 if [ -n "$filter" ]; then
   exec flagsmith api "$endpoint" --json --jq "$filter" --no-input
 fi

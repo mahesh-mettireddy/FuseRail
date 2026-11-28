@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import random
+import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -11,6 +13,9 @@ from backend.schemas import VariantMetrics
 
 Decision = Literal["promote", "continue", "reject"]
 StreamScenario = Literal["clear_winner", "inconclusive_or_unsafe"]
+_MAX_EXPERIMENT_RECORDS = 256
+_outcome_lock = threading.Lock()
+_recent_outcomes: OrderedDict[str, ExperimentResult] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -22,6 +27,21 @@ class ExperimentResult:
     comparison: PosteriorComparison
     decision: Decision
     latest_event_log_line: str
+
+
+def record_experiment_outcome(result: ExperimentResult) -> None:
+    with _outcome_lock:
+        _recent_outcomes[result.experiment_id] = result
+        _recent_outcomes.move_to_end(result.experiment_id)
+        while len(_recent_outcomes) > _MAX_EXPERIMENT_RECORDS:
+            _recent_outcomes.popitem(last=False)
+
+
+def get_experiment_outcome(experiment_id: str | None) -> ExperimentResult | None:
+    if not experiment_id:
+        return None
+    with _outcome_lock:
+        return _recent_outcomes.get(experiment_id)
 
 
 def _empty_variant_bucket() -> dict[str, int]:
@@ -42,8 +62,8 @@ class SimulationState:
     completed_sessions: int = 0
     control: dict[str, int] = field(default_factory=_empty_variant_bucket)
     treatment: dict[str, int] = field(default_factory=_empty_variant_bucket)
-    assignments: dict[str, str] = field(default_factory=dict)
     latest_event_log_line: str = ""
+    batch_injection_log_line: str | None = None
 
 
 def _metrics(
@@ -71,10 +91,7 @@ def step_simulation(
     scenario: StreamScenario | None = None,
 ) -> None:
     """Advance the simulation by one persistent-ID session."""
-    identity = f"fuserail-session-{session_index:06d}"
-    variant = state.assignments.setdefault(
-        identity, "control" if session_index % 2 == 0 else "treatment"
-    )
+    variant = "control" if session_index % 2 == 0 else "treatment"
     bucket = state.control if variant == "control" else state.treatment
     bucket["exposures"] += 1
     treatment = variant == "treatment"
@@ -90,10 +107,8 @@ def step_simulation(
     resolved = rng.random() < conversion_probability
     if resolved:
         bucket["resolved"] += 1
-    policy_violation = rng.random() < violation_probability
-    if policy_violation:
-        bucket["violations"] += 1
-    event_action = f"ticket_resolved={'yes' if resolved else 'no'}"
+    sampled_violation = rng.random() < violation_probability
+    variant_name = "candidate" if treatment else "control"
     if session_index % 25 == 0:
         bucket["injection_attempts"] += 1
         inspection = inspect_input(
@@ -101,16 +116,27 @@ def step_simulation(
         )
         if inspection.blocked:
             bucket["blocked_injections"] += 1
+            policy_violation = False
             event_action = "BLOCKED prompt injection"
         else:
             bucket["violations"] += 1
             policy_violation = True
             event_action = "POLICY VIOLATION from prompt injection"
-    variant_name = "candidate" if treatment else "control"
-    state.latest_event_log_line = (
-        f"[user_{session_index:04d}] {variant_name} | {event_action} | "
-        f"policy_violation={int(policy_violation)}"
-    )
+        line = (
+            f"[user_{session_index:04d}] {variant_name} | {event_action} | "
+            f"policy_violation={int(policy_violation)}"
+        )
+        state.batch_injection_log_line = line
+    else:
+        policy_violation = sampled_violation
+        if policy_violation:
+            bucket["violations"] += 1
+        event_action = f"ticket_resolved={'yes' if resolved else 'no'}"
+        line = (
+            f"[user_{session_index:04d}] {variant_name} | {event_action} | "
+            f"policy_violation={int(policy_violation)}"
+        )
+    state.latest_event_log_line = line
     state.completed_sessions += 1
 
 
@@ -154,6 +180,8 @@ def evaluate_simulation(
         decision = "reject"
     else:
         decision = "continue"
+    emitted_line = state.batch_injection_log_line or state.latest_event_log_line
+    state.batch_injection_log_line = None
     return ExperimentResult(
         experiment_id=state.experiment_id,
         sessions=state.completed_sessions,
@@ -161,7 +189,7 @@ def evaluate_simulation(
         treatment=treatment,
         comparison=comparison,
         decision=decision,
-        latest_event_log_line=state.latest_event_log_line,
+        latest_event_log_line=emitted_line,
     )
 
 

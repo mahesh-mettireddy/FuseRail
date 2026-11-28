@@ -1,6 +1,6 @@
-import { AlertTriangle, Check, CircleHelp, Copy, GitPullRequestArrow, LockKeyhole, RotateCcw, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { api, type ReleaseResponse, type SkillXrayResponse } from '../api/client';
+import { AlertTriangle, Check, CircleHelp, Copy, GitPullRequestArrow, LockKeyhole, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { useState } from 'react';
+import type { ReleaseResponse, SkillXrayResponse } from '../api/client';
 import { Badge, Button, Card, Terminal } from './ui';
 
 interface ReleaseGateProps {
@@ -10,6 +10,10 @@ interface ReleaseGateProps {
   release: ReleaseResponse | null;
   loading: boolean;
   error: string;
+  xray: SkillXrayResponse | null;
+  xrayLoading: boolean;
+  xrayError: string;
+  onRefreshXray: () => void;
   onRequest: (experimentId: string) => Promise<ReleaseResponse>;
   onDecision: (threadId: string, approved: boolean) => Promise<ReleaseResponse>;
   onReset: () => void;
@@ -22,39 +26,23 @@ export default function ReleaseGate({
   release,
   loading,
   error,
+  xray,
+  xrayLoading,
+  xrayError,
+  onRefreshXray,
   onRequest,
   onDecision,
   onReset,
 }: ReleaseGateProps) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
-  const [xray, setXray] = useState<SkillXrayResponse | null>(null);
-  const [xrayLoading, setXrayLoading] = useState(true);
-  const [xrayError, setXrayError] = useState('');
-  const [copyStatus, setCopyStatus] = useState('');
-  const [prCopyStatus, setPrCopyStatus] = useState('');
+  const [copiedTarget, setCopiedTarget] = useState<'skill' | 'pr' | null>(null);
+  const [copyMessage, setCopyMessage] = useState('');
+  const [copyFailed, setCopyFailed] = useState(false);
   const waiting = release?.status === 'approval_required';
   const completed = release?.status === 'approved' || release?.status === 'rejected';
-  const advisoryHold = guardrailTripped || (experimentDecision !== null && experimentDecision !== 'promote');
-
-  useEffect(() => {
-    let active = true;
-    void api.skillXray()
-      .then((result) => {
-        if (active) setXray(result);
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setXrayError(requestError instanceof Error ? requestError.message : 'Skill x-ray failed.');
-        }
-      })
-      .finally(() => {
-        if (active) setXrayLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const approveBlockedByPolicy = guardrailTripped || experimentDecision === 'reject';
+  const advisoryHold = approveBlockedByPolicy || experimentDecision === 'continue';
 
   const requestApproval = async () => {
     if (!experimentId || busy) return;
@@ -82,25 +70,17 @@ export default function ReleaseGate({
     }
   };
 
-  const copySkill = async () => {
-    if (!xray) return;
-    setCopyStatus('');
+  const copyText = async (target: 'skill' | 'pr', text: string, successLabel: string) => {
+    setCopyMessage('');
+    setCopyFailed(false);
     try {
-      await navigator.clipboard.writeText(xray.skill_markdown);
-      setCopyStatus('SKILL.md copied.');
+      await navigator.clipboard.writeText(text);
+      setCopiedTarget(target);
+      setCopyMessage(successLabel);
     } catch (copyError) {
-      setCopyStatus(copyError instanceof Error ? copyError.message : 'Clipboard access failed.');
-    }
-  };
-
-  const copyPrCommand = async () => {
-    if (!release?.pr_command) return;
-    setPrCopyStatus('');
-    try {
-      await navigator.clipboard.writeText(release.pr_command);
-      setPrCopyStatus('Copied');
-    } catch (copyError) {
-      setPrCopyStatus(copyError instanceof Error ? copyError.message : 'Copy failed.');
+      setCopiedTarget(null);
+      setCopyFailed(true);
+      setCopyMessage(copyError instanceof Error ? copyError.message : 'Clipboard access failed.');
     }
   };
 
@@ -157,20 +137,27 @@ export default function ReleaseGate({
                 <AlertTriangle size={14} className="mt-0.5 shrink-0 text-danger" />
                 <span>
                   {guardrailTripped
-                    ? 'Policy advisor: guardrail regressed during canary replay. Reject rollout unless mitigated.'
-                    : 'Policy advisor: canary evidence has not passed the 95% promotion threshold. Reject or collect more sessions.'}
+                    ? 'Policy gate: guardrail regressed during canary replay. Approval is blocked fail-closed; reject rollout.'
+                    : experimentDecision === 'reject'
+                      ? 'Policy gate: posterior evidence rejected the candidate in favor of control. Approval is blocked fail-closed.'
+                      : 'Policy advisor: canary evidence has not passed the 95% promotion threshold. Reject or collect more sessions.'}
                 </span>
               </div>
             )}
             <div className="mt-5 flex flex-wrap items-center gap-2">
-              {!waiting && !completed && (
+              {!release && (
                 <Button type="button" variant="primary" onClick={requestApproval} disabled={!experimentId || loading || busy}>
                   <LockKeyhole size={14} /> Request human approval
                 </Button>
               )}
               {waiting && (
                 <>
-                  <Button type="button" variant="primary" onClick={() => decide(true)} disabled={busy}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => decide(true)}
+                    disabled={busy || approveBlockedByPolicy}
+                  >
                     <Check size={14} /> Approve request
                   </Button>
                   <Button type="button" variant="danger" onClick={() => decide(false)} disabled={busy}>
@@ -178,9 +165,13 @@ export default function ReleaseGate({
                   </Button>
                 </>
               )}
-              {completed && (
+              {release && !waiting && (
                 <>
-                  <Badge tone={statusTone}>{release?.status === 'approved' ? 'decision recorded' : 'rollout blocked'}</Badge>
+                  <Badge tone={statusTone}>
+                    {completed
+                      ? release.status === 'approved' ? 'decision recorded' : 'rollout blocked'
+                      : release.status}
+                  </Badge>
                   <Button type="button" variant="ghost" className="px-2.5 py-1.5 text-xs" onClick={onReset} disabled={busy}>
                     <RotateCcw size={12} /> Reset gate
                   </Button>
@@ -220,9 +211,14 @@ export default function ReleaseGate({
                   <Terminal title="fuserail · cleanup PR">
                     <div className="flex items-start justify-between gap-2">
                       <p className="break-all text-muted">$ {release.pr_command}</p>
-                      <Button type="button" variant="secondary" className="shrink-0 px-2 py-1 text-[10px]" onClick={() => void copyPrCommand()}>
-                        {prCopyStatus === 'Copied' ? <Check size={11} /> : <Copy size={11} />}
-                        {prCopyStatus || 'Copy'}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="shrink-0 px-2 py-1 text-[10px]"
+                        onClick={() => void copyText('pr', release.pr_command ?? '', 'PR command copied.')}
+                      >
+                        {copiedTarget === 'pr' ? <Check size={11} /> : <Copy size={11} />}
+                        {copiedTarget === 'pr' ? 'Copied' : 'Copy'}
                       </Button>
                     </div>
                     <p className="mt-2 text-[10px] text-amber">Preview only — no PR was created.</p>
@@ -281,6 +277,9 @@ export default function ReleaseGate({
             <Badge tone={xray?.source === 'flagsmith-cli' ? 'mint' : 'amber'}>
               {xray?.source === 'flagsmith-cli' ? 'live CLI' : 'offline sample'}
             </Badge>
+            <Button type="button" variant="ghost" className="px-2 py-1 text-xs" onClick={onRefreshXray} disabled={xrayLoading} aria-label="Refresh Flagsmith X-Ray">
+              <RefreshCw size={12} className={xrayLoading ? 'animate-spin' : ''} />
+            </Button>
           </div>
         </div>
         {xrayError && (
@@ -321,11 +320,19 @@ export default function ReleaseGate({
               $ {xray.query_command}
             </p>
             <div className="flex shrink-0 items-center gap-2">
-              <Button type="button" variant="secondary" onClick={() => void copySkill()}>
-                {copyStatus === 'SKILL.md copied.' ? <Check size={14} /> : <Copy size={14} />}
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void copyText('skill', xray.skill_markdown, 'SKILL.md copied.')}
+              >
+                {copiedTarget === 'skill' ? <Check size={14} /> : <Copy size={14} />}
                 Copy SKILL.md
               </Button>
-              {copyStatus && <span role="status" className="text-[10px] text-mint">{copyStatus}</span>}
+              {copyMessage && (
+                <span role="status" className={`text-[10px] ${copyFailed ? 'text-danger' : 'text-mint'}`}>
+                  {copyMessage}
+                </span>
+              )}
             </div>
           </div>
         )}

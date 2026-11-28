@@ -5,11 +5,12 @@ import inspect
 import logging
 import threading
 from collections.abc import Callable
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol, TypeVar, cast
 
 from backend.config import Settings
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 FLAG_NAMES = (
     "support_agent_enabled",
     "tool_issue_refund",
@@ -87,94 +88,97 @@ class FlagsmithClient:
 
     @property
     def error(self) -> str | None:
-        return self._error
+        with self._lock:
+            return self._error
+
+    def _get_client(self) -> FlagsmithSDK | None:
+        with self._lock:
+            return self._client
+
+    def _record_success(self) -> None:
+        with self._lock:
+            self.mode = "live"
+            self._error = None
+
+    def _record_failure(self, message: str, *, log_error: bool = False) -> None:
+        with self._lock:
+            self._error = message
+            self.mode = "fail_closed_offline"
+        if log_error:
+            logger.error("%s", message)
+        else:
+            logger.warning("%s", message)
+
+    def _call_sdk(
+        self,
+        operation: Callable[[FlagsmithSDK], T],
+        error_prefix: str,
+        fallback: T,
+    ) -> T:
+        client = self._get_client()
+        if client is None:
+            return fallback
+        try:
+            result = operation(client)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            self._record_failure(f"{error_prefix}: {type(exc).__name__}")
+            return fallback
+        self._record_success()
+        return result
 
     def get_bool(self, name: str) -> bool:
-        with self._lock:
-            if self._client is None or name not in FLAG_NAMES:
-                return False
-            try:
-                flags = self._client.get_environment_flags()
-                result = bool(flags.is_feature_enabled(name))
-                self.mode = "live"
-                return result
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                self._error = f"Flagsmith evaluation failed: {type(exc).__name__}"
-                self.mode = "fail_closed_offline"
-                logger.warning("%s", self._error)
-                return False
+        if name not in FLAG_NAMES:
+            return False
+        return self._call_sdk(
+            lambda client: bool(client.get_environment_flags().is_feature_enabled(name)),
+            "Flagsmith evaluation failed",
+            False,
+        )
 
     def refresh_now(self) -> bool:
-        with self._lock:
-            if self._client is None:
-                return False
-            update = getattr(self._client, "update_environment", None)
-            if not callable(update):
-                self._error = "Flagsmith SDK does not expose update_environment"
-                logger.error("%s", self._error)
-                return False
-            try:
-                update()
-            except (OSError, RuntimeError, TypeError, ValueError) as exc:
-                self._error = f"Flagsmith environment refresh failed: {type(exc).__name__}"
-                self.mode = "fail_closed_offline"
-                logger.warning("%s", self._error)
-                return False
-            self.mode = "live"
+        client = self._get_client()
+        if client is None:
+            return False
+        update = getattr(client, "update_environment", None)
+        if not callable(update):
+            self._record_failure("Flagsmith SDK does not expose update_environment", log_error=True)
+            return False
+
+        def _refresh(_sdk: FlagsmithSDK) -> bool:
+            update()
             return True
+
+        return self._call_sdk(_refresh, "Flagsmith environment refresh failed", False)
 
     def get_experiment_variant(self, identifier: str) -> str | None:
-        with self._lock:
-            if self._client is None:
-                return None
-            try:
-                flag = self._client.get_experiment_flag("prompt_variant", identifier)
-                variant = getattr(flag, "variant", None)
-                key = getattr(variant, "key", None)
-                self.mode = "live"
-                return key if isinstance(key, str) else None
-            except (
-                AttributeError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                self._error = f"Flagsmith experiment evaluation failed: {type(exc).__name__}"
-                self.mode = "fail_closed_offline"
-                logger.warning("%s", self._error)
-                return None
+        def _variant(client: FlagsmithSDK) -> str | None:
+            flag = client.get_experiment_flag("prompt_variant", identifier)
+            variant = getattr(flag, "variant", None)
+            key = getattr(variant, "key", None)
+            return key if isinstance(key, str) else None
+
+        return self._call_sdk(_variant, "Flagsmith experiment evaluation failed", None)
 
     def track_event(self, event: str, identifier: str) -> bool:
-        with self._lock:
-            if self._client is None:
-                return False
-            track = getattr(self._client, "track_event", None)
-            if not callable(track):
-                self._error = "Flagsmith SDK does not expose track_event"
-                logger.error("%s", self._error)
-                return False
-            try:
-                track(event, identifier=identifier)
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                self._error = f"Flagsmith event tracking failed: {type(exc).__name__}"
-                self.mode = "fail_closed_offline"
-                logger.warning("%s", self._error)
-                return False
-            self.mode = "live"
+        client = self._get_client()
+        if client is None:
+            return False
+        track = getattr(client, "track_event", None)
+        if not callable(track):
+            self._record_failure("Flagsmith SDK does not expose track_event", log_error=True)
+            return False
+
+        def _track(_sdk: FlagsmithSDK) -> bool:
+            track(event, identifier=identifier)
             return True
 
+        return self._call_sdk(_track, "Flagsmith event tracking failed", False)
+
     def snapshot(self) -> dict[str, bool]:
-        with self._lock:
-            if self._client is None:
-                return {name: False for name in FLAG_NAMES}
-            try:
-                flags = self._client.get_environment_flags()
-                result = {name: bool(flags.is_feature_enabled(name)) for name in FLAG_NAMES}
-                self.mode = "live"
-                return result
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                self._error = f"Flagsmith evaluation failed: {type(exc).__name__}"
-                self.mode = "fail_closed_offline"
-                logger.warning("%s", self._error)
-                return {name: False for name in FLAG_NAMES}
+        fallback = {name: False for name in FLAG_NAMES}
+
+        def _read_flags(client: FlagsmithSDK) -> dict[str, bool]:
+            flags = client.get_environment_flags()
+            return {name: bool(flags.is_feature_enabled(name)) for name in FLAG_NAMES}
+
+        return self._call_sdk(_read_flags, "Flagsmith evaluation failed", fallback)

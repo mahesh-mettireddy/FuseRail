@@ -203,9 +203,42 @@ def test_mode_recovers_to_live_after_transient_sdk_failure(monkeypatch) -> None:
     client = FlagsmithClient(_settings("ser.test", sdk_available=True))
 
     assert client.mode == "live"
+    assert client.error is None
     assert client.snapshot() == {name: False for name in FLAG_NAMES}
     assert client.mode == "fail_closed_offline"
+    assert client.error is not None
 
     recovered = client.snapshot()
     assert recovered["support_agent_enabled"] is True
     assert client.mode == "live"
+    assert client.error is None
+
+
+def test_analytics_option_fallback_and_track_event_failure(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class LegacySDK:
+        def __init__(
+            self,
+            environment_key: str,
+            default_flag_handler: object,
+            enable_analytics: bool,
+        ) -> None:
+            captured["enable_analytics"] = enable_analytics
+
+        def track_event(self, _event: str, identifier: str | None = None) -> None:
+            raise RuntimeError("analytics unreachable")
+
+    def fake_import(name: str) -> object:
+        if name == "flagsmith":
+            return SimpleNamespace(Flagsmith=LegacySDK)
+        if name == "flagsmith.models":
+            return SimpleNamespace(DefaultFlag=lambda enabled, value: (enabled, value))
+        raise ImportError(name)
+
+    monkeypatch.setattr("backend.flagsmith_client.importlib.import_module", fake_import)
+    client = FlagsmithClient(_settings("ser.test", sdk_available=True))
+
+    assert captured["enable_analytics"] is True
+    assert client.track_event("policy_violation", "user-1") is False
+    assert client.mode == "fail_closed_offline"

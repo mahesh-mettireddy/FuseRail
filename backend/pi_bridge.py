@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -47,21 +48,46 @@ def run_pi_prompt(prompt: str, timeout_seconds: int = 60) -> BridgeResult:
     return _run([executable, "-p", prompt, "--mode", "json"], timeout_seconds)
 
 
+def build_flagsmith_query_args(
+    api_path: str,
+    jq_projection: str | None = None,
+    *,
+    sdk: bool = False,
+) -> list[str]:
+    if re.fullmatch(r"api/v1/[A-Za-z0-9_./-]+", api_path) is None:
+        raise ValueError("Only a Flagsmith API path beginning with api/v1/ is accepted")
+    args = ["api", api_path, "--json"]
+    if jq_projection:
+        args.extend(["--jq", jq_projection])
+    if sdk:
+        args.append("--sdk")
+    args.append("--no-input")
+    return args
+
+
+def format_flagsmith_query_command(
+    api_path: str,
+    jq_projection: str | None = None,
+    *,
+    sdk: bool = False,
+) -> str:
+    args = build_flagsmith_query_args(api_path, jq_projection, sdk=sdk)
+    return " ".join(["flagsmith", *(shlex.quote(arg) for arg in args)])
+
+
 def run_flagsmith_query(
-    api_path: str, jq_projection: str | None = None, timeout_seconds: int = 15
+    api_path: str,
+    jq_projection: str | None = None,
+    timeout_seconds: int = 15,
+    sdk: bool = False,
 ) -> BridgeResult:
+    args = build_flagsmith_query_args(api_path, jq_projection, sdk=sdk)
     executable = shutil.which("flagsmith")
     if executable is None:
         return BridgeResult(
             False, False, "", "Flagsmith CLI is unavailable; fail-closed offline mode."
         )
-    if re.fullmatch(r"api/v1/[A-Za-z0-9_./-]+", api_path) is None:
-        raise ValueError("Only a Flagsmith API path beginning with api/v1/ is accepted")
-    command = [executable, "api", api_path, "--json"]
-    if jq_projection:
-        command.extend(["--jq", jq_projection])
-    command.append("--no-input")
-    return _run(command, timeout_seconds)
+    return _run([executable, *args], timeout_seconds)
 
 
 def run_flagsmith_gate(feature: str, timeout_seconds: int = 15) -> BridgeResult:

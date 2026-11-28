@@ -8,6 +8,7 @@ from dataclasses import dataclass
 class PosteriorComparison:
     probability_treatment_beats_control: float
     credible_interval: tuple[float, float]
+    relative_credible_interval_pct: tuple[float, float] = (0.0, 0.0)
 
 
 def compare_variants(
@@ -32,16 +33,25 @@ def compare_variants(
     control_beta = control_exposures - control_successes + 1
     treatment_alpha = treatment_successes + 1
     treatment_beta = treatment_exposures - treatment_successes + 1
-    differences = [
-        rng.betavariate(treatment_alpha, treatment_beta)
-        - rng.betavariate(control_alpha, control_beta)
-        for _ in range(draws)
-    ]
+    differences: list[float] = []
+    relative_lifts_pct: list[float] = []
+    for _ in range(draws):
+        treatment_rate = rng.betavariate(treatment_alpha, treatment_beta)
+        control_rate = rng.betavariate(control_alpha, control_beta)
+        diff = treatment_rate - control_rate
+        differences.append(diff)
+        rel_pct = max(-1000.0, min(1000.0, diff / max(control_rate, 0.001) * 100))
+        relative_lifts_pct.append(rel_pct)
     differences.sort()
+    relative_lifts_pct.sort()
     lower_index = int(0.025 * draws)
     upper_index = min(draws - 1, int(0.975 * draws))
     probability = sum(difference > 0 for difference in differences) / draws
     return PosteriorComparison(
         probability_treatment_beats_control=probability,
         credible_interval=(differences[lower_index], differences[upper_index]),
+        relative_credible_interval_pct=(
+            relative_lifts_pct[lower_index],
+            relative_lifts_pct[upper_index],
+        ),
     )

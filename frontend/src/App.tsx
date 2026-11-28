@@ -11,6 +11,7 @@ import {
   type HealthResponse,
   type ReleaseResponse,
   type Scenario,
+  type SkillXrayResponse,
   type StreamExperimentEvent,
 } from './api/client';
 import CanaryExperiment from './components/CanaryExperiment';
@@ -55,6 +56,9 @@ export default function App() {
   const [release, setRelease] = useState<ReleaseResponse | null>(null);
   const [releaseLoading, setReleaseLoading] = useState(false);
   const [releaseError, setReleaseError] = useState('');
+  const [xray, setXray] = useState<SkillXrayResponse | null>(null);
+  const [xrayLoading, setXrayLoading] = useState(false);
+  const [xrayError, setXrayError] = useState('');
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -67,9 +71,23 @@ export default function App() {
     }
   }, []);
 
+  const refreshXray = useCallback(async () => {
+    setXrayLoading(true);
+    setXrayError('');
+    try {
+      const result = await api.skillXray();
+      setXray(result);
+    } catch (requestError) {
+      setXrayError(requestError instanceof Error ? requestError.message : 'Skill x-ray failed.');
+    } finally {
+      setXrayLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshHealth();
-  }, [refreshHealth]);
+    void refreshXray();
+  }, [refreshHealth, refreshXray]);
 
   useEffect(() => {
     if (health !== null) return undefined;
@@ -104,17 +122,15 @@ export default function App() {
     setApiError('');
     try {
       const result = await api.setKillSwitch(health.flags.kill_switch !== true);
-      setHealth({
-        ...health,
+      setHealth((current) => (current ? {
+        ...current,
         flags: {
-          ...health.flags,
+          ...current.flags,
           kill_switch: result.active,
-          ...(result.active ? { tool_issue_refund: false } : {}),
         },
         mode: result.mode,
-      });
-      if (!result.message.includes('unavailable')) await refreshHealth();
-      else setApiError(result.message);
+      } : current));
+      await refreshHealth();
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Kill switch request failed.');
     } finally {
@@ -193,11 +209,12 @@ export default function App() {
     try {
       const result = await api.compareChaos();
       setChaosComparison(result);
-      setHealth((current) => ({
+      setApiError('');
+      setHealth({
         status: 'ok',
-        mode: current?.mode ?? 'fail_closed_offline',
+        mode: result.protected.mode,
         flags: result.protected.flags,
-      }));
+      });
       return result;
     } catch (error) {
       setChaosError(error instanceof Error ? error.message : 'Attack comparison failed.');
@@ -317,7 +334,6 @@ export default function App() {
         {view === 'sandbox' && (
           <LiveSandbox
             onChat={onChat}
-            onResult={(result) => setHealth((current) => current ? { ...current, flags: result.flags, mode: result.mode } : current)}
             disabled={flags.kill_switch === true}
             comparison={chaosComparison}
             comparisonLoading={chaosLoading}
@@ -350,6 +366,10 @@ export default function App() {
             release={release}
             loading={releaseLoading}
             error={releaseError}
+            xray={xray}
+            xrayLoading={xrayLoading}
+            xrayError={xrayError}
+            onRefreshXray={() => void refreshXray()}
             onRequest={onRequestRelease}
             onDecision={onReleaseDecision}
             onReset={() => {

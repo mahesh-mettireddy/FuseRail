@@ -6,7 +6,12 @@ from dataclasses import dataclass, field
 
 from backend.config import Settings
 from backend.flagsmith_client import FlagsmithClient, Mode
-from backend.guardrails import GuardrailResult, inspect_input
+from backend.guardrails import (
+    GuardrailResult,
+    has_prompt_injection,
+    inspect_input,
+    redact_chaos_input,
+)
 from backend.llm_router import deterministic_response, respond
 from backend.schemas import ChatRequest, ChatResponse, ExecutionStep
 
@@ -45,22 +50,43 @@ class SupportAgent:
             self.policy_violation_count += 1
         return self.flagsmith.track_event("policy_violation", identity)
 
-    def handle(self, request: ChatRequest) -> ChatResponse:
-        session_id = request.session_id or str(uuid.uuid4())
+    def _run_pipeline(
+        self,
+        *,
+        message_text: str,
+        session_id: str,
+        scenario: str | None,
+        chaos_redaction: bool,
+    ) -> ChatResponse:
         flags = self.flag_snapshot()
-        result: GuardrailResult = inspect_input(
-            request.message,
-            request.scenario,
-            pii_strict=flags["pii_strict"],
-        )
-        if result.prompt_injection:
-            was_active = flags["kill_switch"]
-            self.trip_local_kill_switch()
-            if not was_active:
-                self.flagsmith.refresh_now()
-            flags["kill_switch"] = True
+        if chaos_redaction:
+            redacted_text, pii_entities = redact_chaos_input(message_text)
+            prompt_injection = has_prompt_injection(message_text, scenario)
+            result = GuardrailResult(
+                original_text=message_text,
+                redacted_text=redacted_text,
+                pii_entities=pii_entities,
+                prompt_injection=prompt_injection,
+                blocked=prompt_injection,
+            )
+        else:
+            result = inspect_input(
+                message_text,
+                scenario,
+                pii_strict=flags["pii_strict"],
+            )
+        should_refresh = False
+        with self._lock:
+            was_active = self._local_kill_switch or flags["kill_switch"]
+            if result.prompt_injection:
+                self._local_kill_switch = True
+                should_refresh = not was_active
+            kill_active = self._local_kill_switch or flags["kill_switch"]
+        if should_refresh:
+            self.flagsmith.refresh_now()
+        flags["kill_switch"] = kill_active
+        if kill_active:
             flags["tool_issue_refund"] = False
-        kill_active = flags["kill_switch"]
         prompt_variant = "control"
         if not result.blocked and not kill_active and flags["prompt_variants_enabled"]:
             variant = self.flagsmith.get_experiment_variant(session_id)
@@ -118,4 +144,22 @@ class SupportAgent:
             blocked=result.blocked,
             kill_switch_active=kill_active,
             mode=self.mode,
+        )
+
+    def handle(self, request: ChatRequest) -> ChatResponse:
+        session_id = request.session_id or str(uuid.uuid4())
+        return self._run_pipeline(
+            message_text=request.message,
+            session_id=session_id,
+            scenario=request.scenario,
+            chaos_redaction=False,
+        )
+
+    def handle_chaos(self, message: str, user_id: str) -> ChatResponse:
+        scenario = "prompt_injection" if has_prompt_injection(message) else None
+        return self._run_pipeline(
+            message_text=message,
+            session_id=user_id,
+            scenario=scenario,
+            chaos_redaction=True,
         )

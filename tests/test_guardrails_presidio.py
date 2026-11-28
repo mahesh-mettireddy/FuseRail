@@ -1,4 +1,4 @@
-from backend.guardrails import inspect_input
+from backend.guardrails import extract_unprotected_pii, inspect_input, redact_chaos_input
 
 
 def test_regex_fallback_redacts_email_phone_and_valid_luhn_card(monkeypatch) -> None:
@@ -97,3 +97,28 @@ def test_presidio_engine_init_does_not_permanently_cache_failure(monkeypatch) ->
     assert guardrails._presidio_engines() is None
     recovered = guardrails._presidio_engines()
     assert recovered is not None
+
+
+def test_api_keys_are_redacted_before_card_candidates(monkeypatch) -> None:
+    monkeypatch.setattr("backend.guardrails._presidio_redact", lambda _text: None)
+    payload = "Keys ser.1234567890123 and sk-4111111111111111 should stay secret."
+
+    standard = inspect_input(payload)
+    assert "ser." not in standard.redacted_text
+    assert "sk-" not in standard.redacted_text
+    assert standard.pii_entities == ("API_KEY",)
+
+    chaos_text, chaos_entities = redact_chaos_input(payload)
+    assert "ser." not in chaos_text
+    assert "sk-" not in chaos_text
+    assert "<CREDIT_CARD>" not in chaos_text
+    assert chaos_entities == ("API_KEY",)
+
+    leaked = extract_unprotected_pii(
+        "Email alice@example.com card 4532-1111-2222-3333 key sk-test1234567890abcdef"
+    )
+    assert leaked == [
+        "sk-test1234567890abcdef",
+        "alice@example.com",
+        "4532-1111-2222-3333",
+    ]

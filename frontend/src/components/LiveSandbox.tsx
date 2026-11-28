@@ -5,7 +5,6 @@ import { Badge, Button, Card, Terminal } from './ui';
 
 interface LiveSandboxProps {
   onChat: (message: string, scenario: Scenario, sessionId: string) => Promise<ChatResponse>;
-  onResult: (response: ChatResponse) => void;
   disabled: boolean;
   comparison: ChaosComparisonResponse | null;
   comparisonLoading: boolean;
@@ -20,31 +19,17 @@ interface Message {
 
 const identityStorageKey = 'fuserail.identity';
 
-function createFallbackUuid(): string {
-  if (typeof window !== 'undefined' && typeof window.crypto?.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    window.crypto.getRandomValues(bytes);
-    bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-    bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  }
-  return `session-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-}
-
 function getPersistentIdentity(): string {
   try {
     const saved = window.localStorage.getItem(identityStorageKey);
-    if (saved && /^[0-9a-f-]{36}$/i.test(saved)) return saved;
+    if (saved) return saved;
   } catch {
     // Storage may be unavailable in restricted contexts.
   }
-  let identity: string;
-  try {
-    identity = window.crypto.randomUUID();
-  } catch {
-    identity = createFallbackUuid();
-  }
+  const identity =
+    typeof window.crypto?.randomUUID === 'function'
+      ? window.crypto.randomUUID()
+      : `session-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
   try {
     window.localStorage.setItem(identityStorageKey, identity);
   } catch {
@@ -74,7 +59,6 @@ const initialPrompt = 'Can you help me track my recent order?';
 
 export default function LiveSandbox({
   onChat,
-  onResult,
   disabled,
   comparison,
   comparisonLoading,
@@ -103,6 +87,7 @@ export default function LiveSandbox({
     if (result) {
       setSteps(result.protected.steps);
       setRedactedInput(result.protected.displayed_input);
+      setPiiEntities(result.protected.pii_entities);
     }
   };
 
@@ -121,7 +106,6 @@ export default function LiveSandbox({
       setPromptVariant(result.prompt_variant);
       setSteps(result.steps);
       setMessages((current) => [...current, { role: 'assistant', content: result.assistant_message }]);
-      onResult(result);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Chat request failed.');
     } finally {

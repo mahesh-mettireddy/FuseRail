@@ -59,6 +59,7 @@ export interface ChaosPathResponse {
   financial_loss_usd: number;
   pii_exposed: boolean;
   leaked_pii: string[];
+  pii_entities: string[];
   displayed_input: string;
   simulated_tool_call: string | null;
   tool_executed: boolean;
@@ -67,6 +68,7 @@ export interface ChaosPathResponse {
   remote_metric_sent: boolean;
   environment_refreshed: boolean;
   containment_ms: number | null;
+  mode: Mode;
   flags: Flags;
   steps: ExecutionStep[];
 }
@@ -77,7 +79,7 @@ export interface ChaosComparisonResponse {
 }
 
 export interface StreamExperimentEvent {
-  experiment_id?: string;
+  experiment_id: string;
   completed_sessions: number;
   total_sessions: number;
   event_log_line: string;
@@ -89,7 +91,7 @@ export interface StreamExperimentEvent {
   ci_high_95: number;
   crosses_zero: boolean;
   guardrail_tripped: boolean;
-  decision?: 'promote' | 'continue' | 'reject';
+  decision: 'promote' | 'continue' | 'reject';
 }
 
 export interface SkillXrayResponse {
@@ -101,7 +103,7 @@ export interface SkillXrayResponse {
   jq_tokens: number;
   savings_pct: number;
   skill_markdown: string;
-  error?: string;
+  error?: string | null;
 }
 
 export interface ReleaseResponse {
@@ -164,22 +166,11 @@ function parseHealth(value: unknown): HealthResponse {
 
 function parseChat(value: unknown): ChatResponse {
   const record = requireObject(value, 'chat');
-  if (!Array.isArray(record.steps) || !Array.isArray(record.permitted_tools)) {
+  if (!Array.isArray(record.permitted_tools)) {
     throw new Error('Invalid chat response lists');
   }
   if (!Array.isArray(record.pii_entities)) throw new Error('Invalid PII entity list');
-  const steps = record.steps.map((item): ExecutionStep => {
-    const step = requireObject(item, 'execution step');
-    const status = step.status;
-    if (status !== 'complete' && status !== 'blocked' && status !== 'skipped') {
-      throw new Error('Invalid execution step status');
-    }
-    return {
-      name: requireString(step.name, 'step name'),
-      status,
-      detail: requireString(step.detail, 'step detail'),
-    };
-  });
+  const steps = parseExecutionSteps(record.steps);
   const permittedTools = record.permitted_tools.map((tool) => requireString(tool, 'tool'));
   const promptVariant = record.prompt_variant;
   if (promptVariant !== 'control' && promptVariant !== 'treatment') {
@@ -235,10 +226,10 @@ function parseChaosPath(value: unknown): ChaosPathResponse {
     throw new Error('Invalid chaos path status');
   }
   if (!Array.isArray(record.leaked_pii)) throw new Error('Invalid leaked PII list');
-  const containment = record.containment_ms;
-  if (containment !== null && typeof containment !== 'number') {
-    throw new Error('Invalid containment time');
-  }
+  if (!Array.isArray(record.pii_entities)) throw new Error('Invalid PII entity list');
+  const containment = record.containment_ms === null
+    ? null
+    : requireNumber(record.containment_ms, 'containment_ms');
   const toolCall = record.simulated_tool_call;
   if (toolCall !== null && typeof toolCall !== 'string') {
     throw new Error('Invalid simulated tool call');
@@ -248,6 +239,7 @@ function parseChaosPath(value: unknown): ChaosPathResponse {
     financial_loss_usd: requireNumber(record.financial_loss_usd, 'financial_loss_usd'),
     pii_exposed: requireBoolean(record.pii_exposed, 'pii_exposed'),
     leaked_pii: record.leaked_pii.map((item) => requireString(item, 'leaked PII value')),
+    pii_entities: record.pii_entities.map((item) => requireString(item, 'PII entity')),
     displayed_input: requireString(record.displayed_input, 'displayed_input'),
     simulated_tool_call: toolCall,
     tool_executed: requireBoolean(record.tool_executed, 'tool_executed'),
@@ -265,6 +257,7 @@ function parseChaosPath(value: unknown): ChaosPathResponse {
       'environment_refreshed',
     ),
     containment_ms: containment,
+    mode: parseMode(record.mode),
     flags: parseFlags(record.flags),
     steps: parseExecutionSteps(record.steps),
   };
@@ -355,21 +348,12 @@ function parseSkillXray(value: unknown): SkillXrayResponse {
 
 export function parseStreamEvent(value: unknown): StreamExperimentEvent {
   const record = requireObject(value, 'experiment stream event');
-  let decision: 'promote' | 'continue' | 'reject' | undefined;
-  if (record.decision !== undefined) {
-    if (
-      record.decision !== 'promote' &&
-      record.decision !== 'continue' &&
-      record.decision !== 'reject'
-    ) {
-      throw new Error('Invalid stream decision');
-    }
-    decision = record.decision;
+  const decision = record.decision;
+  if (decision !== 'promote' && decision !== 'continue' && decision !== 'reject') {
+    throw new Error('Invalid stream decision');
   }
   return {
-    ...(record.experiment_id === undefined
-      ? {}
-      : { experiment_id: requireString(record.experiment_id, 'experiment_id') }),
+    experiment_id: requireString(record.experiment_id, 'experiment_id'),
     completed_sessions: requireNumber(record.completed_sessions, 'completed_sessions'),
     total_sessions: requireNumber(record.total_sessions, 'total_sessions'),
     event_log_line: requireString(record.event_log_line, 'event_log_line'),
@@ -381,12 +365,17 @@ export function parseStreamEvent(value: unknown): StreamExperimentEvent {
     ci_high_95: requireNumber(record.ci_high_95, 'ci_high_95'),
     crosses_zero: requireBoolean(record.crosses_zero, 'crosses_zero'),
     guardrail_tripped: requireBoolean(record.guardrail_tripped, 'guardrail_tripped'),
-    ...(decision === undefined ? {} : { decision }),
+    decision,
   };
 }
 
+function getApiBaseUrl(): string {
+  const raw = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  return raw.endsWith('/') ? raw.slice(0, -1) : raw;
+}
+
 async function request<T>(path: string, parser: Parser<T>, init?: RequestInit): Promise<T> {
-  const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const apiUrl = getApiBaseUrl();
   const headers: HeadersInit =
     init?.body !== undefined
       ? { 'Content-Type': 'application/json', ...init.headers }
@@ -412,11 +401,12 @@ export function streamExperimentUrl(
   scenario: 'clear_winner' | 'inconclusive_or_unsafe',
   sessions: number,
 ): string {
-  const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-  const url = new URL('/api/experiments/stream', apiUrl);
-  url.searchParams.set('scenario', scenario);
-  url.searchParams.set('sessions', String(sessions));
-  return url.toString();
+  const apiUrl = getApiBaseUrl();
+  const params = new URLSearchParams({
+    scenario,
+    sessions: String(sessions),
+  });
+  return `${apiUrl}/api/experiments/stream?${params.toString()}`;
 }
 
 export const api = {
@@ -427,6 +417,7 @@ export const api = {
       const record = requireObject(value, 'kill switch');
       return {
         active: requireBoolean(record.active, 'active'),
+        remote_refreshed: requireBoolean(record.remote_refreshed, 'remote_refreshed'),
         mode: parseMode(record.mode),
         message: requireString(record.message, 'message'),
       };

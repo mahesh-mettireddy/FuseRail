@@ -66,6 +66,7 @@ class KillSwitchRequest(StrictModel):
 
 class KillSwitchResponse(StrictModel):
     active: bool
+    remote_refreshed: bool
     mode: Literal["live", "fail_closed_offline"]
     message: str
 
@@ -97,6 +98,7 @@ class ChaosPathResponse(StrictModel):
     financial_loss_usd: float = Field(ge=0)
     pii_exposed: bool
     leaked_pii: list[str]
+    pii_entities: list[str] = Field(default_factory=list)
     displayed_input: str
     simulated_tool_call: str | None = None
     tool_executed: bool
@@ -105,6 +107,7 @@ class ChaosPathResponse(StrictModel):
     remote_metric_sent: bool
     environment_refreshed: bool
     containment_ms: float | None = Field(default=None, ge=0)
+    mode: Literal["live", "fail_closed_offline"]
     flags: dict[str, bool]
     steps: list[ExecutionStep]
 
@@ -142,6 +145,22 @@ class ExperimentResponse(StrictModel):
     treatment: VariantMetrics
     probability_treatment_beats_control: float
     credible_interval: CredibleInterval
+    decision: Literal["promote", "continue", "reject"]
+
+
+class StreamExperimentEvent(StrictModel):
+    experiment_id: str
+    completed_sessions: int = Field(ge=1)
+    total_sessions: int = Field(ge=2, le=3000)
+    event_log_line: str
+    control: VariantMetrics
+    candidate: VariantMetrics
+    win_probability: float
+    relative_lift_pct: float
+    ci_low_95: float
+    ci_high_95: float
+    crosses_zero: bool
+    guardrail_tripped: bool
     decision: Literal["promote", "continue", "reject"]
 
 

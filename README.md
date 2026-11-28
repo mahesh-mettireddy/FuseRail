@@ -4,7 +4,7 @@ FuseRail is an open-source runtime safety switchboard for AI agents. It combines
 
 ## What it does
 
-- **Runtime protection:** server-side Flagsmith evaluation with false defaults, prompt-injection blocking, local emergency kill switch, stable prompt-variant exposure events, and email/phone/Luhn-validated card redaction. Microsoft Presidio is optional and lazy-loaded; deterministic redaction remains available without it or an NLP model.
+- **Runtime protection:** server-side Flagsmith evaluation with false defaults, prompt-injection blocking, local emergency kill switch, stable prompt-variant exposure events, and `API_KEY` (`sk-*`, `ser.*`, `ghp_*`, `gsk_*`, `AIza*`), `US_SSN`, email, phone, and Luhn-validated credit-card redaction in chat (with candidate card masking in chaos comparison). Microsoft Presidio is optional and lazy-loaded; deterministic redaction remains available without it or an NLP model.
 - **Offline replay:** boots without credentials, Flagsmith CLI, Pi, or provider keys. Missing flags produce `DefaultFlag(False)` semantics, tool permissions remain disabled, and chat uses a deterministic responder.
 - **Canary experiments:** simulates persistent session assignments with `ticket_resolved` as the primary conversion and `policy_violation` as a guardrail. Bayesian comparison reports the probability of treatment beating control and a 95% credible interval. Simulation output is not production telemetry.
 - **Release control:** a LangGraph checkpointed interrupt pauses rollout requests for one explicit human decision. Approval records a decision; it does not itself claim to deploy a flag or open a cleanup PR.
@@ -31,7 +31,7 @@ Copy-Item .env.example .env
 
 The API is at `http://localhost:8000`; the Vite UI is at `http://localhost:5173`. On systems with a POSIX shell, `sh scripts/dev.sh` starts both processes.
 
-For an offline startup, leave all optional `.env` values blank. The API reports `fail_closed_offline`; the UI shows that state and disables unsafe actions. To enable Flagsmith, set `FLAGSMITH_ENVIRONMENT_KEY` to a server-side key. Never put this value in frontend configuration. Optional LLM order is Gemini 2.5 Flash, Groq Llama 3.3 70B, then deterministic response.
+For an offline startup, leave all optional `.env` values blank. The API reports `fail_closed_offline`; the UI shows that state and disables unsafe actions. To enable Flagsmith, set `FLAGSMITH_ENVIRONMENT_KEY` to a server-side key. Never put this value in frontend configuration. Optional configuration: `CORS_ORIGINS` (backend allowed browser origins), `VITE_API_URL` (frontend API base URL, default `http://localhost:8000`), `FLAGSMITH_ENVIRONMENT` (used by `ci_gate.sh`). Optional LLM order is Gemini 2.5 Flash, Groq Llama 3.3 70B, then deterministic response.
 
 ## API
 

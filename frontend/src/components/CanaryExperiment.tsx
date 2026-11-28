@@ -41,41 +41,62 @@ export default function CanaryExperiment({
   const candidate = liveEvent?.candidate ?? result?.treatment;
   const sessions = liveEvent?.completed_sessions ?? result?.sessions;
   const activeExperimentId = liveEvent?.experiment_id ?? result?.experiment_id;
-  const interval = liveEvent
-    ? { lower: liveEvent.ci_low_95 / 100, upper: liveEvent.ci_high_95 / 100 }
-    : result?.credible_interval;
-  const rawLeft = interval ? Math.max(0, Math.min(100, ((interval.lower + 1) / 2) * 100)) : 50;
-  const rawRight = interval ? Math.max(rawLeft, Math.min(100, ((interval.upper + 1) / 2) * 100)) : 50;
-  const left = interval ? Math.min(98.5, rawLeft) : 50;
-  const right = interval ? Math.max(left + 1.5, rawRight) : 50;
+  const guardrailTripped = liveEvent
+    ? liveEvent.guardrail_tripped
+    : Boolean(result && result.treatment.violation_rate > result.control.violation_rate);
+  const decision = liveEvent?.decision ?? result?.decision ?? null;
+  const maxAbsScale = liveEvent
+    ? Math.max(
+        100,
+        Math.ceil(
+          Math.max(
+            Math.abs(liveEvent.ci_low_95),
+            Math.abs(liveEvent.ci_high_95),
+            Math.abs(liveEvent.relative_lift_pct),
+          ) / 50,
+        ) * 50,
+      )
+    : 100;
+  const toChartPos = (pct: number): number =>
+    Math.max(0, Math.min(100, ((pct + maxAbsScale) / (2 * maxAbsScale)) * 100));
+  const rawLeft = liveEvent
+    ? toChartPos(liveEvent.ci_low_95)
+    : result
+      ? toChartPos(result.credible_interval.lower * 100)
+      : 50;
+  const rawRight = liveEvent
+    ? toChartPos(liveEvent.ci_high_95)
+    : result
+      ? toChartPos(result.credible_interval.upper * 100)
+      : 50;
+  const hasData = Boolean(liveEvent || result);
+  const left = hasData ? Math.min(98.5, rawLeft) : 50;
+  const right = hasData ? Math.max(left + 1.5, rawRight) : 50;
   const intervalWidth = right - left;
-  const guardrailTripped = liveEvent?.guardrail_tripped ?? false;
-  const clearWinner = Boolean(liveEvent && !guardrailTripped && !liveEvent.crosses_zero && liveEvent.win_probability >= 0.95);
-  const intervalTone: 'danger' | 'amber' | 'mint' = guardrailTripped
+  const markerPos = liveEvent
+    ? toChartPos(liveEvent.relative_lift_pct)
+    : left + intervalWidth / 2;
+  const intervalTone: 'danger' | 'amber' | 'mint' = guardrailTripped || decision === 'reject'
     ? 'danger'
-    : liveEvent?.crosses_zero
-      ? 'amber'
-      : liveEvent
-        ? 'mint'
-        : result?.decision === 'promote'
-          ? 'mint'
-          : result?.decision === 'reject'
-            ? 'danger'
-            : 'amber';
+    : decision === 'promote'
+      ? 'mint'
+      : 'amber';
   const intervalClass = intervalTone === 'danger'
     ? 'bg-danger'
     : intervalTone === 'mint'
       ? 'bg-mint'
       : 'bg-amber';
-  const intervalLabel = liveEvent
-    ? guardrailTripped
+  const intervalLabel = !hasData
+    ? 'waiting for replay'
+    : guardrailTripped
       ? 'Guardrail Tripped'
-      : liveEvent.crosses_zero
-        ? 'Inconclusive — Crosses 0%'
-        : clearWinner
+      : decision === 'reject'
+        ? 'Rejected — favors control'
+        : decision === 'promote'
           ? 'Statistically Clear Winner'
-          : 'Inconclusive — below 95%'
-    : result?.decision ?? 'waiting for replay';
+          : liveEvent?.crosses_zero
+            ? 'Inconclusive — Crosses 0%'
+            : 'Inconclusive — below 95%';
 
   return (
     <div className="space-y-4">
@@ -113,7 +134,9 @@ export default function CanaryExperiment({
           </select>
           <Button type="button" variant="primary" onClick={onLaunchArena} disabled={streaming}>
             <Radio size={14} />
-            {streaming ? `Streaming ${liveEvent?.completed_sessions ?? 0}/300…` : 'Launch Live Red-Team Arena'}
+            {streaming
+              ? `Streaming ${liveEvent?.completed_sessions ?? 0}/${liveEvent?.total_sessions ?? 300}…`
+              : 'Launch Live Red-Team Arena'}
           </Button>
           {streaming && (
             <Button type="button" variant="secondary" onClick={onStopArena} aria-label="Stop live stream">
@@ -181,19 +204,23 @@ export default function CanaryExperiment({
                 />
               )}
               {(result || liveEvent) && (
-                <span className="absolute top-[-3px] h-5 w-1.5 rounded-full bg-white" style={{ left: `${left + intervalWidth / 2}%` }} />
+                <span className="absolute top-[-3px] h-5 w-1.5 rounded-full bg-white" style={{ left: `${markerPos}%` }} />
               )}
             </div>
             <div className="mt-3 flex justify-between font-mono text-[10px] text-muted">
-              <span>-100% lift</span>
-              <span>0%</span>
-              <span>+100% lift</span>
+              <span>{liveEvent ? `-${maxAbsScale}% lift` : '-100pp'}</span>
+              <span>{liveEvent ? '0%' : '0pp'}</span>
+              <span>{liveEvent ? `+${maxAbsScale}% lift` : '+100pp'}</span>
             </div>
             <div className="mt-5 grid grid-cols-2 gap-3 rounded-lg border border-line bg-white/[0.02] p-3">
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-muted">95% interval</p>
                 <p className="mt-1 font-mono tabular-nums text-xs text-slate-200">
-                  {interval ? `${percentage(interval.lower)} to ${percentage(interval.upper)}` : 'Launch arena to calculate'}
+                  {liveEvent
+                    ? `${liveEvent.ci_low_95.toFixed(1)}% to ${liveEvent.ci_high_95.toFixed(1)}%`
+                    : result
+                      ? `${percentage(result.credible_interval.lower)} to ${percentage(result.credible_interval.upper)}`
+                      : 'Launch arena to calculate'}
                 </p>
               </div>
               <div className="text-right">
