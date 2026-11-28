@@ -1,0 +1,77 @@
+# FuseRail
+
+FuseRail is an open-source runtime safety switchboard for AI agents. It combines fail-closed feature flags, PII redaction, policy-aware tool access, offline canary replays, Bayesian promotion checks, and one explicit human release gate.
+
+## What it does
+
+- **Runtime protection:** server-side Flagsmith evaluation with false defaults, prompt-injection blocking, local emergency kill switch, stable prompt-variant exposure events, and email/phone/Luhn-validated card redaction. Microsoft Presidio is optional and lazy-loaded; deterministic redaction remains available without it or an NLP model.
+- **Offline replay:** boots without credentials, Flagsmith CLI, Pi, or provider keys. Missing flags produce `DefaultFlag(False)` semantics, tool permissions remain disabled, and chat uses a deterministic responder.
+- **Canary experiments:** simulates persistent session assignments with `ticket_resolved` as the primary conversion and `policy_violation` as a guardrail. Bayesian comparison reports the probability of treatment beating control and a 95% credible interval. Simulation output is not production telemetry.
+- **Release control:** a LangGraph checkpointed interrupt pauses rollout requests for one explicit human decision. Approval records a decision; it does not itself claim to deploy a flag or open a cleanup PR.
+- **Portable skill:** `skills/flagsmith-agent-canary/SKILL.md` and its scripts use the Flagsmith CLI v2 and fail closed when required tools or configuration are missing.
+
+No paid service is required for local development. Live Flagsmith and model integrations are optional and depend on the provider's available free tier and limits.
+
+## Requirements
+
+- Python 3.11+
+- Node.js 18+ and npm
+- Optional: Flagsmith Python SDK/CLI, a server-side Environment Key (`ser.*`), Google/Groq provider keys, and the Pi CLI
+
+## Quick start
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+npm --prefix frontend install
+Copy-Item .env.example .env
+.\scripts\dev.ps1
+```
+
+The API is at `http://localhost:8000`; the Vite UI is at `http://localhost:5173`. On systems with a POSIX shell, `sh scripts/dev.sh` starts both processes.
+
+For an offline startup, leave all optional `.env` values blank. The API reports `fail_closed_offline`; the UI shows that state and disables unsafe actions. To enable Flagsmith, set `FLAGSMITH_ENVIRONMENT_KEY` to a server-side key. Never put this value in frontend configuration. Optional LLM order is Gemini 2.5 Flash, Groq Llama 3.3 70B, then deterministic response.
+
+## API
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health` | Runtime mode and effective flags |
+| `POST` | `/api/chat` | Inspect, redact, and safely respond to a sandbox request |
+| `POST` | `/api/kill-switch` | Set the local emergency switch |
+| `POST` | `/api/experiments/run` | Run an offline experiment replay |
+| `POST` | `/api/release/request` | Pause at the human release boundary |
+| `GET` | `/api/release/{thread_id}` | Read release decision state |
+| `POST` | `/api/release/approve` | Record an explicit human decision |
+
+Requests and responses are strict Pydantic contracts in `backend/schemas.py`. All routes are under `/api`.
+
+The control API is intended for local use and has no authentication middleware. Keep it bound to loopback; add identity and access controls before exposing it beyond a trusted workstation.
+
+## Flagsmith notes
+
+- The backend only accepts a `ser.*` server-side Environment Key and never sends it to the browser.
+- Enable `prompt_variants_enabled` and an experiment-backed `prompt_variant` feature to record identity exposures. Without them, the control prompt remains in use.
+- Feature defaults fail closed. Local evaluation requests a two-second refresh interval and enables SDK events where supported; `update_environment()` is called after local kill-switch changes.
+- Keep kill-switch containment local and immediate. A remote environment refresh is attempted after the local state change; network propagation time cannot be guaranteed by this application.
+- Use explicit variation keys and weights when creating multivariate features. Consult the installed CLI's `--help`; no authenticated mutation is executed by the offline simulator.
+- CLI query and CI helpers are in `skills/flagsmith-agent-canary/scripts/`. They require existing CLI authentication and do not prompt.
+
+## Development and verification
+
+```powershell
+python scripts/preflight.py
+pytest -q
+python -m ruff check .
+npm --prefix frontend run build
+```
+
+Benchmark a captured Flagsmith response and its jq projection using the same sample:
+
+```sh
+python skills/flagsmith-agent-canary/scripts/token_benchmark.py \
+  --raw-json raw.json --projection projected.json
+```
+
+The benchmark reports measured token counts only; it does not claim an unmeasured savings percentage.

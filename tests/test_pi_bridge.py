@@ -1,0 +1,41 @@
+from backend.pi_bridge import (
+    BridgeResult,
+    run_flagsmith_gate,
+    run_flagsmith_query,
+    run_pi_prompt,
+)
+
+
+def test_missing_optional_binaries_fail_closed(monkeypatch) -> None:
+    monkeypatch.setattr("backend.pi_bridge.shutil.which", lambda _name: None)
+
+    assert not run_pi_prompt("review this release").succeeded
+    assert not run_flagsmith_query("api/v1/projects/").succeeded
+    assert not run_flagsmith_gate("production").succeeded
+
+
+def test_query_rejects_non_api_path_before_subprocess(monkeypatch) -> None:
+    monkeypatch.setattr("backend.pi_bridge.shutil.which", lambda _name: "flagsmith")
+
+    try:
+        run_flagsmith_query("--help")
+    except ValueError as exc:
+        assert "api/v1/" in str(exc)
+    else:
+        raise AssertionError("Invalid API path should be rejected")
+
+
+def test_flagsmith_gate_uses_noninteractive_cli_args(monkeypatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], timeout_seconds: int) -> BridgeResult:
+        commands.append(command)
+        return BridgeResult(True, True, "")
+
+    monkeypatch.setattr("backend.pi_bridge.shutil.which", lambda _name: "flagsmith")
+    monkeypatch.setattr("backend.pi_bridge._run", fake_run)
+
+    result = run_flagsmith_gate("canary-deploys")
+
+    assert result.succeeded
+    assert commands == [["flagsmith", "eval", "canary-deploys", "--test", "--json", "--no-input"]]

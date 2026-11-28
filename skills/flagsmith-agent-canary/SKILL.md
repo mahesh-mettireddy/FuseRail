@@ -1,0 +1,47 @@
+# Flagsmith Agent Canary
+
+Use this skill to inspect and safety-check a Flagsmith canary from a local agent or CI runner. The skill is offline-safe: missing credentials or the Flagsmith CLI must stop an operation rather than imply success.
+
+## Safety rules
+
+- Never print, store, or commit API keys. Use the Flagsmith CLI's existing local authentication or environment configuration.
+- Use Flagsmith CLI v2; do not use an MCP server for experiment operations.
+- Prefer projected JSON with `--json --jq` to minimize returned data.
+- Treat the `ser.*` key as a server-side secret. Do not send it to a browser.
+- Do not promote an experiment based on a point estimate alone. Require a 95% posterior interval and a clear policy-violation guardrail.
+- Human approval is required before any production rollout or cleanup action.
+
+## Query a narrow API projection
+
+The helper takes an API path and an optional jq projection:
+
+```sh
+skills/flagsmith-agent-canary/scripts/fs_query.sh api/v1/projects/ '.[].name'
+```
+
+The helper invokes `flagsmith api <path> --json --jq <filter> --no-input`. Check `flagsmith api --help` when the installed CLI differs. It exits nonzero and prints an explicit offline error when the binary or credentials are unavailable.
+
+## CI safety gate
+
+Provide a feature name that must already be enabled:
+
+```sh
+skills/flagsmith-agent-canary/scripts/ci_gate.sh canary-deploys
+```
+
+The gate uses `flagsmith eval <feature> --test --json --no-input`. A missing CLI, missing environment, or disabled feature fails the gate. Do not add a success fallback.
+
+## Experiment setup guidance
+
+Use the Flagsmith CLI v2 help output for the installed version before creating resources. For a multivariate flag, create the feature with control first, then add each variation with an explicit key and weight:
+
+```text
+flagsmith feature create --value control --enabled
+flagsmith feature variant add --value <value> --key <stable-variant-key> --weight <weight>
+```
+
+Every variation needs its own explicit `--key`; an omitted key can result in zero recorded exposures. After a flag mutation, request an immediate environment refresh in the serving application. The local Flagsmith SDK should use a server-side Environment Key, a two-second refresh interval, events enabled, and a `DefaultFlag(False, None)` failure handler.
+
+## Bayesian release review
+
+Track `ticket_resolved` as the primary conversion and `policy_violation` as a guardrail. Keep identity assignment stable across repeat sessions. Estimate the posterior probability that treatment beats control and report the 95% credible interval. Continue or reject when the guardrail regresses or the evidence is uncertain. Only a separate, explicit human decision can authorize production rollout.
