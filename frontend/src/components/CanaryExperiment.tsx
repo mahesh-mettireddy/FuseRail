@@ -1,5 +1,5 @@
-import { Activity, ArrowRight, Play, ShieldCheck, TrendingUp } from 'lucide-react';
-import type { ExperimentResponse } from '../api/client';
+import { Activity, ArrowRight, Play, Radio, ShieldCheck, Square, TrendingUp } from 'lucide-react';
+import type { ExperimentResponse, StreamExperimentEvent } from '../api/client';
 import { Badge, Button, Card } from './ui';
 
 interface CanaryExperimentProps {
@@ -7,17 +7,75 @@ interface CanaryExperimentProps {
   loading: boolean;
   error: string;
   onRun: () => void;
+  scenario: 'clear_winner' | 'inconclusive_or_unsafe';
+  onScenarioChange: (scenario: 'clear_winner' | 'inconclusive_or_unsafe') => void;
+  liveEvent: StreamExperimentEvent | null;
+  feed: string[];
+  streaming: boolean;
+  streamError: string;
+  onLaunchArena: () => void;
+  onStopArena: () => void;
+  onNavigateToRelease: () => void;
 }
 
 function percentage(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-export default function CanaryExperiment({ result, loading, error, onRun }: CanaryExperimentProps) {
-  const interval = result?.credible_interval;
-  const left = interval ? Math.max(0, Math.min(100, ((interval.lower + 1) / 2) * 100)) : 50;
-  const right = interval ? Math.max(left, Math.min(100, ((interval.upper + 1) / 2) * 100)) : 50;
+export default function CanaryExperiment({
+  result,
+  loading,
+  error,
+  onRun,
+  scenario,
+  onScenarioChange,
+  liveEvent,
+  feed,
+  streaming,
+  streamError,
+  onLaunchArena,
+  onStopArena,
+  onNavigateToRelease,
+}: CanaryExperimentProps) {
+  const control = liveEvent?.control ?? result?.control;
+  const candidate = liveEvent?.candidate ?? result?.treatment;
+  const sessions = liveEvent?.completed_sessions ?? result?.sessions;
+  const activeExperimentId = liveEvent?.experiment_id ?? result?.experiment_id;
+  const interval = liveEvent
+    ? { lower: liveEvent.ci_low_95 / 100, upper: liveEvent.ci_high_95 / 100 }
+    : result?.credible_interval;
+  const rawLeft = interval ? Math.max(0, Math.min(100, ((interval.lower + 1) / 2) * 100)) : 50;
+  const rawRight = interval ? Math.max(rawLeft, Math.min(100, ((interval.upper + 1) / 2) * 100)) : 50;
+  const left = interval ? Math.min(98.5, rawLeft) : 50;
+  const right = interval ? Math.max(left + 1.5, rawRight) : 50;
   const intervalWidth = right - left;
+  const guardrailTripped = liveEvent?.guardrail_tripped ?? false;
+  const clearWinner = Boolean(liveEvent && !guardrailTripped && !liveEvent.crosses_zero && liveEvent.win_probability >= 0.95);
+  const intervalTone: 'danger' | 'amber' | 'mint' = guardrailTripped
+    ? 'danger'
+    : liveEvent?.crosses_zero
+      ? 'amber'
+      : liveEvent
+        ? 'mint'
+        : result?.decision === 'promote'
+          ? 'mint'
+          : result?.decision === 'reject'
+            ? 'danger'
+            : 'amber';
+  const intervalClass = intervalTone === 'danger'
+    ? 'bg-danger'
+    : intervalTone === 'mint'
+      ? 'bg-mint'
+      : 'bg-amber';
+  const intervalLabel = liveEvent
+    ? guardrailTripped
+      ? 'Guardrail Tripped'
+      : liveEvent.crosses_zero
+        ? 'Inconclusive — Crosses 0%'
+        : clearWinner
+          ? 'Statistically Clear Winner'
+          : 'Inconclusive — below 95%'
+    : result?.decision ?? 'waiting for replay';
 
   return (
     <div className="space-y-4">
@@ -29,39 +87,72 @@ export default function CanaryExperiment({ result, loading, error, onRun }: Cana
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-semibold text-white">Canary Experiment</h2>
-              <Badge tone={result ? 'mint' : 'neutral'}>persistent IDs</Badge>
+              <Badge tone={liveEvent || result ? 'mint' : 'neutral'}>persistent IDs</Badge>
             </div>
             <p className="mt-1 max-w-xl text-xs leading-5 text-muted">
-              Run a reproducible offline replay and compare ticket resolution against policy-violation guardrails.
+              Stream a persistent-ID red-team canary or run an instant offline replay.
             </p>
           </div>
         </div>
-        <Button type="button" variant="primary" onClick={onRun} disabled={loading}>
-          <Play size={14} />
-          {loading ? 'Running replay…' : 'Run 300-session replay'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="arena-scenario">Arena scenario</label>
+          <select
+            id="arena-scenario"
+            value={scenario}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (next === 'clear_winner' || next === 'inconclusive_or_unsafe') {
+                onScenarioChange(next);
+              }
+            }}
+            className="rounded-lg border border-line bg-panel px-2.5 py-2 text-xs text-slate-200"
+            disabled={streaming}
+          >
+            <option value="clear_winner">Clear winner</option>
+            <option value="inconclusive_or_unsafe">Inconclusive / unsafe</option>
+          </select>
+          <Button type="button" variant="primary" onClick={onLaunchArena} disabled={streaming}>
+            <Radio size={14} />
+            {streaming ? `Streaming ${liveEvent?.completed_sessions ?? 0}/300…` : 'Launch Live Red-Team Arena'}
+          </Button>
+          {streaming && (
+            <Button type="button" variant="secondary" onClick={onStopArena} aria-label="Stop live stream">
+              <Square size={12} />
+              Stop
+            </Button>
+          )}
+          <Button type="button" variant="secondary" onClick={onRun} disabled={loading || streaming}>
+            <Play size={14} />
+            {loading ? 'Running replay…' : 'Instant replay'}
+          </Button>
+        </div>
       </Card>
 
-      {error && <p role="alert" className="rounded-lg border border-danger/20 bg-danger/5 px-4 py-3 text-xs text-danger">{error}</p>}
+      {(error || streamError) && (
+        <p role="alert" className="rounded-lg border border-danger/20 bg-danger/5 px-4 py-3 text-xs text-danger">
+          {streamError || error}
+        </p>
+      )}
 
       <div className="grid gap-4 md:grid-cols-3">
         <MetricCard
           label="Persistent exposures"
-          value={result ? result.sessions.toLocaleString() : '—'}
-          caption={result ? `Control ${result.control.exposures} · treatment ${result.treatment.exposures}` : 'Stable session assignment'}
+          value={sessions !== undefined ? sessions.toLocaleString() : '—'}
+          caption={control && candidate ? `Control ${control.exposures} · candidate ${candidate.exposures}` : 'Stable session assignment'}
           icon={<Activity size={15} />}
         />
         <MetricCard
           label="Primary · ticket resolved"
-          value={result ? percentage(result.treatment.conversion_rate) : '—'}
-          caption={result ? `Control ${percentage(result.control.conversion_rate)} · treatment ${result.treatment.ticket_resolved} resolved` : 'Conversion by variant'}
+          value={candidate ? percentage(candidate.conversion_rate) : '—'}
+          caption={control && candidate ? `Control ${percentage(control.conversion_rate)} · candidate ${candidate.ticket_resolved} resolved` : 'Conversion by variant'}
           icon={<TrendingUp size={15} />}
         />
         <MetricCard
           label="Guardrail · policy violation"
-          value={result ? percentage(result.treatment.violation_rate) : '—'}
-          caption={result ? `${result.treatment.blocked_injections}/${result.treatment.injection_attempts} treatment injections blocked` : 'Lower is safer'}
+          value={candidate ? percentage(candidate.violation_rate) : '—'}
+          caption={candidate ? `${candidate.blocked_injections}/${candidate.injection_attempts} candidate injections blocked` : 'Lower is safer'}
           icon={<ShieldCheck size={15} />}
+          tone={guardrailTripped ? 'danger' : 'default'}
         />
       </div>
 
@@ -69,21 +160,27 @@ export default function CanaryExperiment({ result, loading, error, onRun }: Cana
         <Card className="p-5 md:p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h3 className="text-sm font-semibold text-white">Bayesian treatment lift</h3>
-              <p className="mt-1 text-xs text-muted">95% posterior credible interval for the conversion-rate difference.</p>
+              <h3 className="text-sm font-semibold text-white">Bayesian candidate lift</h3>
+              <p className="mt-1 text-xs text-muted">
+                {liveEvent
+                  ? 'Live 95% posterior interval for relative conversion lift.'
+                  : '95% posterior credible interval for the conversion-rate difference.'}
+              </p>
             </div>
-            {result && <Badge tone={result.decision === 'promote' ? 'mint' : result.decision === 'reject' ? 'danger' : 'amber'}>{result.decision}</Badge>}
+            {(result || liveEvent) && (
+              <Badge tone={intervalTone}>{intervalLabel}</Badge>
+            )}
           </div>
           <div className="mt-8">
             <div className="relative h-3 rounded-full bg-white/[0.05]">
-              <span className="absolute left-1/2 top-[-7px] h-6 w-px bg-slate-400/70" />
-              {result && (
+              <span className="absolute left-1/2 top-[-7px] h-6 border-l-2 border-dashed border-slate-300/80" />
+              {(result || liveEvent) && (
                 <span
-                  className="absolute top-0 h-3 rounded-full bg-mint shadow-glow"
+                  className={`absolute top-0 h-3 rounded-full ${intervalClass} shadow-glow transition-all duration-300`}
                   style={{ left: `${left}%`, width: `${intervalWidth}%` }}
                 />
               )}
-              {result && (
+              {(result || liveEvent) && (
                 <span className="absolute top-[-3px] h-5 w-1.5 rounded-full bg-white" style={{ left: `${left + intervalWidth / 2}%` }} />
               )}
             </div>
@@ -95,17 +192,34 @@ export default function CanaryExperiment({ result, loading, error, onRun }: Cana
             <div className="mt-5 grid grid-cols-2 gap-3 rounded-lg border border-line bg-white/[0.02] p-3">
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-muted">95% interval</p>
-                <p className="mt-1 font-mono text-xs text-slate-200">
-                  {interval ? `${percentage(interval.lower)} to ${percentage(interval.upper)}` : 'Run replay to calculate'}
+                <p className="mt-1 font-mono tabular-nums text-xs text-slate-200">
+                  {interval ? `${percentage(interval.lower)} to ${percentage(interval.upper)}` : 'Launch arena to calculate'}
                 </p>
               </div>
               <div className="text-right">
-                <p className="text-[10px] uppercase tracking-wider text-muted">P(treatment &gt; control)</p>
-                <p className="mt-1 font-mono text-xs text-mint">
-                  {result ? percentage(result.probability_treatment_beats_control) : '—'}
+                <p className="text-[10px] uppercase tracking-wider text-muted">P(candidate &gt; control)</p>
+                <p className="mt-1 font-mono tabular-nums text-xs text-mint">
+                  {liveEvent
+                    ? percentage(liveEvent.win_probability)
+                    : result
+                      ? percentage(result.probability_treatment_beats_control)
+                      : '—'}
                 </p>
               </div>
             </div>
+            {liveEvent && (
+              <div className="mt-4 rounded-lg border border-line bg-[#0c0f15] p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted">Live attack feed</p>
+                  <span className="font-mono tabular-nums text-[10px] text-muted">
+                    {liveEvent.completed_sessions}/{liveEvent.total_sessions}
+                  </span>
+                </div>
+                <ol className="max-h-28 space-y-1 overflow-y-auto font-mono text-[10px] leading-4 text-slate-300">
+                  {feed.map((line, index) => <li key={`${line}-${index}`}>{line}</li>)}
+                </ol>
+              </div>
+            )}
           </div>
         </Card>
         <Card className="p-5 md:p-6">
@@ -118,10 +232,24 @@ export default function CanaryExperiment({ result, loading, error, onRun }: Cana
             <li className="flex gap-2"><span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber" />Continue when evidence is uncertain or the safety guardrail regresses.</li>
             <li className="flex gap-2"><span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-danger" />Reject when posterior evidence favors control.</li>
           </ul>
-          {result && (
-            <div className="mt-5 flex items-center justify-between border-t border-line pt-4">
-              <span className="truncate font-mono text-[10px] text-muted">{result.experiment_id}</span>
-              <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-mint">HITL next <ArrowRight size={12} /></span>
+          {(result || liveEvent) && (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
+              <span className="truncate font-mono tabular-nums text-[10px] text-muted">
+                {liveEvent ? `${liveEvent.relative_lift_pct.toFixed(1)}% relative lift` : result?.experiment_id}
+              </span>
+              {activeExperimentId && !streaming ? (
+                <button
+                  type="button"
+                  onClick={onNavigateToRelease}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-mint transition-colors hover:bg-mint/10"
+                >
+                  Open Release Gate <ArrowRight size={12} />
+                </button>
+              ) : (
+                <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted">
+                  HITL next <ArrowRight size={12} />
+                </span>
+              )}
             </div>
           )}
         </Card>
@@ -135,19 +263,21 @@ function MetricCard({
   value,
   caption,
   icon,
+  tone = 'default',
 }: {
   label: string;
   value: string;
   caption: string;
   icon: React.ReactNode;
+  tone?: 'default' | 'danger';
 }) {
   return (
-    <Card className="p-5">
+    <Card className={`p-5 ${tone === 'danger' ? 'border-danger/30 bg-danger/[0.03]' : ''}`}>
       <div className="flex items-center justify-between text-muted">
         <span className="text-[10px] font-semibold uppercase tracking-[0.12em]">{label}</span>
         {icon}
       </div>
-      <p className="mt-4 font-mono text-3xl tracking-tight text-white">{value}</p>
+      <p className={`mt-4 font-mono tabular-nums text-3xl tracking-tight transition-all duration-300 ${tone === 'danger' ? 'text-danger' : 'text-white'}`}>{value}</p>
       <p className="mt-2 text-xs text-muted">{caption}</p>
     </Card>
   );

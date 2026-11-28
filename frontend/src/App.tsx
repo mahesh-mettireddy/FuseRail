@@ -1,11 +1,23 @@
-import { Activity, FlaskConical, Gauge, Radio, Shield } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { api, type ChatResponse, type ExperimentResponse, type Flags, type HealthResponse, type ReleaseResponse, type Scenario } from './api/client';
+import { Activity, FlaskConical, Gauge, Radio, RefreshCw, Shield } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  parseStreamEvent,
+  streamExperimentUrl,
+  type ChaosComparisonResponse,
+  type ChatResponse,
+  type ExperimentResponse,
+  type Flags,
+  type HealthResponse,
+  type ReleaseResponse,
+  type Scenario,
+  type StreamExperimentEvent,
+} from './api/client';
 import CanaryExperiment from './components/CanaryExperiment';
 import LiveSandbox from './components/LiveSandbox';
 import ReleaseGate from './components/ReleaseGate';
 import TopFuseBar from './components/TopFuseBar';
-import { Badge } from './components/ui';
+import { Badge, Button } from './components/ui';
 
 type View = 'sandbox' | 'canary' | 'release';
 
@@ -31,6 +43,15 @@ export default function App() {
   const [experiment, setExperiment] = useState<ExperimentResponse | null>(null);
   const [experimentLoading, setExperimentLoading] = useState(false);
   const [experimentError, setExperimentError] = useState('');
+  const [chaosComparison, setChaosComparison] = useState<ChaosComparisonResponse | null>(null);
+  const [chaosLoading, setChaosLoading] = useState(false);
+  const [chaosError, setChaosError] = useState('');
+  const [scenario, setScenario] = useState<'clear_winner' | 'inconclusive_or_unsafe'>('clear_winner');
+  const [liveEvent, setLiveEvent] = useState<StreamExperimentEvent | null>(null);
+  const [feed, setFeed] = useState<string[]>([]);
+  const [streaming, setStreaming] = useState(false);
+  const [streamError, setStreamError] = useState('');
+  const streamSourceRef = useRef<EventSource | null>(null);
   const [release, setRelease] = useState<ReleaseResponse | null>(null);
   const [releaseLoading, setReleaseLoading] = useState(false);
   const [releaseError, setReleaseError] = useState('');
@@ -50,14 +71,26 @@ export default function App() {
     void refreshHealth();
   }, [refreshHealth]);
 
+  useEffect(() => {
+    if (health !== null) return undefined;
+    const timer = window.setInterval(() => {
+      void refreshHealth();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [health, refreshHealth]);
+
+  useEffect(() => () => {
+    streamSourceRef.current?.close();
+  }, []);
+
   const onChat = async (
     message: string,
-    scenario: Scenario,
+    chatScenario: Scenario,
     sessionId: string,
   ): Promise<ChatResponse> => {
     const response = await api.chat({
       message,
-      scenario,
+      scenario: chatScenario,
       session_id: sessionId,
     });
     setHealth((current) => current ? { ...current, flags: response.flags, mode: response.mode } : current);
@@ -71,8 +104,16 @@ export default function App() {
     setApiError('');
     try {
       const result = await api.setKillSwitch(health.flags.kill_switch !== true);
-      setHealth({ ...health, flags: { ...health.flags, kill_switch: result.active }, mode: result.mode });
-      if (!result.message.includes('refresh failed')) await refreshHealth();
+      setHealth({
+        ...health,
+        flags: {
+          ...health.flags,
+          kill_switch: result.active,
+          ...(result.active ? { tool_issue_refund: false } : {}),
+        },
+        mode: result.mode,
+      });
+      if (!result.message.includes('unavailable')) await refreshHealth();
       else setApiError(result.message);
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Kill switch request failed.');
@@ -81,17 +122,88 @@ export default function App() {
     }
   };
 
+  const stopArena = useCallback(() => {
+    streamSourceRef.current?.close();
+    streamSourceRef.current = null;
+    setStreaming(false);
+  }, []);
+
+  const launchArena = useCallback(() => {
+    stopArena();
+    setExperiment(null);
+    setExperimentError('');
+    setRelease(null);
+    setReleaseError('');
+    setLiveEvent(null);
+    setFeed([]);
+    setStreamError('');
+    setStreaming(true);
+    const source = new EventSource(streamExperimentUrl(scenario, 300));
+    streamSourceRef.current = source;
+    source.onmessage = (event) => {
+      try {
+        const payload: unknown = JSON.parse(event.data);
+        const next = parseStreamEvent(payload);
+        setLiveEvent(next);
+        setFeed((current) => [...current, next.event_log_line].slice(-5));
+        if (next.completed_sessions >= next.total_sessions) {
+          source.close();
+          if (streamSourceRef.current === source) streamSourceRef.current = null;
+          setStreaming(false);
+        }
+      } catch (streamParseError) {
+        source.close();
+        if (streamSourceRef.current === source) streamSourceRef.current = null;
+        setStreaming(false);
+        setStreamError(
+          streamParseError instanceof Error ? streamParseError.message : 'Invalid stream event.',
+        );
+      }
+    };
+    source.onerror = () => {
+      source.close();
+      if (streamSourceRef.current === source) streamSourceRef.current = null;
+      setStreaming(false);
+      setStreamError('Live stream connection failed or was interrupted.');
+    };
+  }, [scenario, stopArena]);
+
   const onRunExperiment = async () => {
+    stopArena();
+    setLiveEvent(null);
+    setFeed([]);
+    setStreamError('');
     setExperimentLoading(true);
     setExperimentError('');
     try {
       const result = await api.runExperiment(300);
       setExperiment(result);
       setRelease(null);
+      setReleaseError('');
     } catch (error) {
       setExperimentError(error instanceof Error ? error.message : 'Experiment replay failed.');
     } finally {
       setExperimentLoading(false);
+    }
+  };
+
+  const onRunChaosComparison = async (): Promise<ChaosComparisonResponse | null> => {
+    setChaosLoading(true);
+    setChaosError('');
+    try {
+      const result = await api.compareChaos();
+      setChaosComparison(result);
+      setHealth((current) => ({
+        status: 'ok',
+        mode: current?.mode ?? 'fail_closed_offline',
+        flags: result.protected.flags,
+      }));
+      return result;
+    } catch (error) {
+      setChaosError(error instanceof Error ? error.message : 'Attack comparison failed.');
+      return null;
+    } finally {
+      setChaosLoading(false);
     }
   };
 
@@ -128,6 +240,11 @@ export default function App() {
   const flags = health?.flags ?? closedFlags;
   const mode = health?.mode ?? 'unavailable';
   const selectedView = views.find((item) => item.id === view);
+  const activeExperimentId = liveEvent?.experiment_id ?? experiment?.experiment_id ?? null;
+  const activeDecision = liveEvent?.decision ?? experiment?.decision ?? null;
+  const activeGuardrailTripped =
+    liveEvent?.guardrail_tripped ??
+    (experiment ? experiment.treatment.violation_rate > experiment.control.violation_rate : false);
 
   return (
     <div className="min-h-screen bg-canvas text-slate-100">
@@ -135,6 +252,7 @@ export default function App() {
         flags={flags}
         mode={mode}
         killSwitchActive={flags.kill_switch === true}
+        underAttack={chaosLoading}
         onToggleKillSwitch={() => void onKillSwitch()}
         busy={busy}
       />
@@ -153,15 +271,21 @@ export default function App() {
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-muted">
-            <span className={`h-1.5 w-1.5 rounded-full ${mode === 'live' ? 'bg-mint shadow-glow' : 'bg-amber'}`} />
-            {mode === 'live' ? 'Runtime connected' : 'Fail-closed · offline replay'}
+            <span className={`h-1.5 w-1.5 rounded-full ${mode === 'live' ? 'bg-mint shadow-glow' : mode === 'unavailable' ? 'bg-danger' : 'bg-amber'}`} />
+            {mode === 'live' ? 'Runtime connected' : mode === 'unavailable' ? 'Backend offline · fail-closed' : 'Fail-closed · offline replay'}
           </div>
         </div>
 
         {apiError && (
-          <div role="status" className="mb-5 flex items-center gap-2 rounded-lg border border-amber/20 bg-amber/[0.05] px-4 py-3 text-xs text-amber">
-            <Radio size={14} />
-            Backend unavailable — UI remains in a fail-closed state. {apiError}
+          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber/20 bg-amber/[0.05] px-4 py-3 text-xs text-amber">
+            <span className="flex items-center gap-2">
+              <Radio size={14} />
+              Backend unavailable — UI remains in a fail-closed state. {apiError}
+            </span>
+            <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => void refreshHealth()}>
+              <RefreshCw size={12} />
+              Retry
+            </Button>
           </div>
         )}
 
@@ -195,6 +319,10 @@ export default function App() {
             onChat={onChat}
             onResult={(result) => setHealth((current) => current ? { ...current, flags: result.flags, mode: result.mode } : current)}
             disabled={flags.kill_switch === true}
+            comparison={chaosComparison}
+            comparisonLoading={chaosLoading}
+            comparisonError={chaosError}
+            onRunComparison={onRunChaosComparison}
           />
         )}
         {view === 'canary' && (
@@ -203,16 +331,31 @@ export default function App() {
             loading={experimentLoading}
             error={experimentError}
             onRun={() => void onRunExperiment()}
+            scenario={scenario}
+            onScenarioChange={setScenario}
+            liveEvent={liveEvent}
+            feed={feed}
+            streaming={streaming}
+            streamError={streamError}
+            onLaunchArena={launchArena}
+            onStopArena={stopArena}
+            onNavigateToRelease={() => setView('release')}
           />
         )}
         {view === 'release' && (
           <ReleaseGate
-            experimentId={experiment?.experiment_id ?? null}
+            experimentId={activeExperimentId}
+            experimentDecision={activeDecision}
+            guardrailTripped={activeGuardrailTripped}
             release={release}
             loading={releaseLoading}
             error={releaseError}
             onRequest={onRequestRelease}
             onDecision={onReleaseDecision}
+            onReset={() => {
+              setRelease(null);
+              setReleaseError('');
+            }}
           />
         )}
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10px] text-muted">

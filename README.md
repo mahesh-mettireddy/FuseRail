@@ -40,14 +40,19 @@ For an offline startup, leave all optional `.env` values blank. The API reports 
 | `GET` | `/api/health` | Runtime mode and effective flags |
 | `POST` | `/api/chat` | Inspect, redact, and safely respond to a sandbox request |
 | `POST` | `/api/kill-switch` | Set the local emergency switch |
+| `POST` | `/api/chaos/compare` | Compare simulated unprotected and guarded paths; no refund is executed |
 | `POST` | `/api/experiments/run` | Run an offline experiment replay |
+| `GET` | `/api/experiments/stream?scenario=clear_winner&sessions=300` | Stream synthetic persistent-ID canary batches as SSE |
+| `GET` | `/api/skill/xray` | Compare raw/projected Flagsmith JSON and return the canary skill text |
 | `POST` | `/api/release/request` | Pause at the human release boundary |
 | `GET` | `/api/release/{thread_id}` | Read release decision state |
-| `POST` | `/api/release/approve` | Record an explicit human decision |
+| `POST` | `/api/release/approve` | Record a decision and, when approved, return a cleanup diff/PR command preview |
 
 Requests and responses are strict Pydantic contracts in `backend/schemas.py`. All routes are under `/api`.
 
 The control API is intended for local use and has no authentication middleware. Keep it bound to loopback; add identity and access controls before exposing it beyond a trusted workstation.
+
+The chaos comparison is a demonstration: its unprotected refund is simulated, while the protected path applies the local fuse and attempts a Flagsmith environment refresh and `policy_violation` event when the SDK is configured. The streaming arena uses generated sessions and is not production telemetry. Release approval returns a preview only; it never runs the `gh pr create` command or performs a remote rollout.
 
 ## Flagsmith notes
 
@@ -75,3 +80,15 @@ python skills/flagsmith-agent-canary/scripts/token_benchmark.py \
 ```
 
 The benchmark reports measured token counts only; it does not claim an unmeasured savings percentage.
+
+The checked-in example payload is explicitly synthetic and offline-safe. Reproducing its measured `cl100k_base` counts:
+
+```powershell
+python skills/flagsmith-agent-canary/scripts/token_benchmark.py --raw-json skills/flagsmith-agent-canary/examples/flagsmith-xray-raw.json --projection skills/flagsmith-agent-canary/examples/flagsmith-xray-projected.json
+```
+
+| Representation | `cl100k_base` tokens | Difference |
+| --- | ---: | ---: |
+| Raw Flagsmith-style JSON sample | 345 | Baseline |
+| `--json --jq` projection | 98 | 247 fewer |
+| Measured reduction | — | **71.59% saved** |

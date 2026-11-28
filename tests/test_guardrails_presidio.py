@@ -50,3 +50,50 @@ def test_non_luhn_number_is_not_classified_as_card() -> None:
 
     assert "CREDIT_CARD" not in result.pii_entities
     assert "[CARD_REDACTED]" not in result.redacted_text
+
+
+def test_regex_redacts_api_keys_and_ssn(monkeypatch) -> None:
+    monkeypatch.setattr("backend.guardrails._presidio_redact", lambda _text: None)
+    result = inspect_input("Use token sk-test1234567890abcdef and SSN 123-45-6789.")
+
+    assert "[API_KEY_REDACTED]" in result.redacted_text
+    assert "[SSN_REDACTED]" in result.redacted_text
+    assert {"API_KEY", "US_SSN"} <= set(result.pii_entities)
+
+
+def test_presidio_engine_init_does_not_permanently_cache_failure(monkeypatch) -> None:
+    import sys
+
+    from backend import guardrails
+
+    monkeypatch.setattr(guardrails, "_presidio_engine_cache", None)
+    calls = {"count": 0}
+
+    class FlakyAnalyzer:
+        def __init__(self) -> None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError("model load interrupted")
+            self.registry = type("Reg", (), {"add_recognizer": lambda _self, _rec: None})()
+
+    class FakeAnonymizer:
+        pass
+
+    class FakeModule:
+        AnalyzerEngine = FlakyAnalyzer
+        AnonymizerEngine = FakeAnonymizer
+
+        @staticmethod
+        def Pattern(*_args: object, **_kwargs: object) -> object:
+            return object()
+
+        @staticmethod
+        def PatternRecognizer(*_args: object, **_kwargs: object) -> object:
+            return object()
+
+    monkeypatch.setitem(sys.modules, "presidio_analyzer", FakeModule())
+    monkeypatch.setitem(sys.modules, "presidio_anonymizer", FakeModule())
+
+    assert guardrails._presidio_engines() is None
+    recovered = guardrails._presidio_engines()
+    assert recovered is not None

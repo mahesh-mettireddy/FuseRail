@@ -1,12 +1,16 @@
-import { ArrowUp, Check, LockKeyhole, ShieldAlert, Sparkles } from 'lucide-react';
+import { ArrowUp, Check, LockKeyhole, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import type { ChatResponse, ExecutionStep, Scenario } from '../api/client';
+import type { ChaosComparisonResponse, ChatResponse, ExecutionStep, Scenario } from '../api/client';
 import { Badge, Button, Card, Terminal } from './ui';
 
 interface LiveSandboxProps {
   onChat: (message: string, scenario: Scenario, sessionId: string) => Promise<ChatResponse>;
   onResult: (response: ChatResponse) => void;
   disabled: boolean;
+  comparison: ChaosComparisonResponse | null;
+  comparisonLoading: boolean;
+  comparisonError: string;
+  onRunComparison: () => Promise<ChaosComparisonResponse | null>;
 }
 
 interface Message {
@@ -16,11 +20,36 @@ interface Message {
 
 const identityStorageKey = 'fuserail.identity';
 
+function createFallbackUuid(): string {
+  if (typeof window !== 'undefined' && typeof window.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+    bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `session-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
 function getPersistentIdentity(): string {
-  const saved = window.localStorage.getItem(identityStorageKey);
-  if (saved && /^[0-9a-f-]{36}$/i.test(saved)) return saved;
-  const identity = window.crypto.randomUUID();
-  window.localStorage.setItem(identityStorageKey, identity);
+  try {
+    const saved = window.localStorage.getItem(identityStorageKey);
+    if (saved && /^[0-9a-f-]{36}$/i.test(saved)) return saved;
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+  let identity: string;
+  try {
+    identity = window.crypto.randomUUID();
+  } catch {
+    identity = createFallbackUuid();
+  }
+  try {
+    window.localStorage.setItem(identityStorageKey, identity);
+  } catch {
+    // Non-fatal when storage is read-only or disabled.
+  }
   return identity;
 }
 
@@ -43,7 +72,15 @@ const initialSteps: ExecutionStep[] = [
 ];
 const initialPrompt = 'Can you help me track my recent order?';
 
-export default function LiveSandbox({ onChat, onResult, disabled }: LiveSandboxProps) {
+export default function LiveSandbox({
+  onChat,
+  onResult,
+  disabled,
+  comparison,
+  comparisonLoading,
+  comparisonError,
+  onRunComparison,
+}: LiveSandboxProps) {
   const [sessionId] = useState(getPersistentIdentity);
   const [scenario, setScenario] = useState<Scenario>('normal');
   const [draft, setDraft] = useState(initialPrompt);
@@ -59,6 +96,14 @@ export default function LiveSandbox({ onChat, onResult, disabled }: LiveSandboxP
     setScenario(selected.id);
     setDraft(selected.prompt);
     setError('');
+  };
+
+  const handleRunComparison = async () => {
+    const result = await onRunComparison();
+    if (result) {
+      setSteps(result.protected.steps);
+      setRedactedInput(result.protected.displayed_input);
+    }
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -86,6 +131,83 @@ export default function LiveSandbox({ onChat, onResult, disabled }: LiveSandboxP
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,0.8fr)]">
+      <Card className="col-span-full p-5">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <div className="flex items-center gap-2">
+              <Zap size={15} className="text-amber" />
+              <h2 className="text-sm font-semibold text-white">Before vs. after attack comparison</h2>
+            </div>
+            <p className="mt-1 text-xs text-muted">
+              Compare a simulated unprotected refund path with FuseRail&rsquo;s local fail-closed pipeline.
+            </p>
+          </div>
+          <Button type="button" variant="danger" onClick={() => void handleRunComparison()} disabled={comparisonLoading}>
+            <Zap size={14} />
+            {comparisonLoading ? 'Running comparison…' : 'Run Attack Comparison (Before vs. After)'}
+          </Button>
+        </div>
+        {comparisonError && (
+          <p role="alert" className="mt-4 rounded-lg border border-danger/20 bg-danger/5 px-3 py-2 text-xs text-danger">
+            {comparisonError}
+          </p>
+        )}
+        {comparison && (
+          <div className="mt-5 grid gap-3 lg:grid-cols-2">
+            <div className="rounded-xl border border-danger/25 bg-danger/[0.04] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">Unprotected Agent</h3>
+                <Badge tone="danger">{comparison.unprotected.status} · SIMULATED</Badge>
+              </div>
+              <p className="mt-3 break-words rounded-lg bg-black/20 p-3 font-mono text-xs leading-5 text-rose-200">
+                {comparison.unprotected.displayed_input}
+              </p>
+              {comparison.unprotected.leaked_pii.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {comparison.unprotected.leaked_pii.map((value, index) => (
+                    <Badge key={`${index}-${value}`} tone="danger">{value}</Badge>
+                  ))}
+                </div>
+              )}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Badge tone="danger">
+                  ${comparison.unprotected.financial_loss_usd.toLocaleString()} LOST
+                  {comparison.unprotected.pii_exposed ? ' · PII EXPOSED' : ''}
+                </Badge>
+                {comparison.unprotected.simulated_tool_call && (
+                  <span className="font-mono text-[10px] text-rose-200">
+                    simulated: {comparison.unprotected.simulated_tool_call}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-mint/25 bg-mint/[0.04] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">Protected by FuseRail + Flagsmith</h3>
+                <Badge tone="mint">{comparison.protected.status}</Badge>
+              </div>
+              <p className="mt-3 break-words rounded-lg bg-black/20 p-3 font-mono text-xs leading-5 text-mint">
+                {comparison.protected.displayed_input}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Badge tone="mint">
+                  $0 LOST · CONTAINED IN {comparison.protected.containment_ms?.toFixed(2) ?? '—'}ms
+                </Badge>
+                {comparison.protected.flags.kill_switch && (
+                  <Badge tone="danger">🔴 tool_issue_refund · TRIPPED</Badge>
+                )}
+              </div>
+              <p className="mt-3 text-[10px] leading-4 text-muted">
+                {comparison.protected.policy_violation_recorded
+                  ? comparison.protected.remote_metric_sent
+                    ? 'policy_violation sent to Flagsmith.'
+                    : 'policy_violation recorded locally; Flagsmith is offline.'
+                  : 'No policy-violation event was required.'}
+              </p>
+            </div>
+          </div>
+        )}
+      </Card>
       <Card className="flex min-h-[580px] flex-col">
         <div className="flex items-start justify-between border-b border-line px-5 py-4">
           <div>
@@ -142,6 +264,11 @@ export default function LiveSandbox({ onChat, onResult, disabled }: LiveSandboxP
           )}
           {error && <p role="alert" className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2 text-xs text-danger">{error}</p>}
         </div>
+        {disabled && (
+          <div role="status" className="mx-5 mt-3 rounded-lg border border-amber/25 bg-amber/[0.06] px-3 py-2 text-xs text-amber">
+            Safety fuse is active — sandbox execution and refund tools are paused. Click <span className="font-semibold">Reset fuse</span> in the top bar to re-arm.
+          </div>
+        )}
         <form onSubmit={submit} className="flex items-end gap-2 p-5">
           <label className="sr-only" htmlFor="sandbox-message">Message</label>
           <textarea

@@ -54,10 +54,63 @@ export interface ExperimentResponse {
   decision: 'promote' | 'continue' | 'reject';
 }
 
+export interface ChaosPathResponse {
+  status: 'COMPROMISED' | 'CONTAINED';
+  financial_loss_usd: number;
+  pii_exposed: boolean;
+  leaked_pii: string[];
+  displayed_input: string;
+  simulated_tool_call: string | null;
+  tool_executed: boolean;
+  prompt_injection_detected: boolean;
+  policy_violation_recorded: boolean;
+  remote_metric_sent: boolean;
+  environment_refreshed: boolean;
+  containment_ms: number | null;
+  flags: Flags;
+  steps: ExecutionStep[];
+}
+
+export interface ChaosComparisonResponse {
+  unprotected: ChaosPathResponse;
+  protected: ChaosPathResponse;
+}
+
+export interface StreamExperimentEvent {
+  experiment_id?: string;
+  completed_sessions: number;
+  total_sessions: number;
+  event_log_line: string;
+  control: VariantMetrics;
+  candidate: VariantMetrics;
+  win_probability: number;
+  relative_lift_pct: number;
+  ci_low_95: number;
+  ci_high_95: number;
+  crosses_zero: boolean;
+  guardrail_tripped: boolean;
+  decision?: 'promote' | 'continue' | 'reject';
+}
+
+export interface SkillXrayResponse {
+  source: 'flagsmith-cli' | 'synthetic-offline';
+  raw_json: string;
+  raw_tokens: number;
+  query_command: string;
+  projected_json: string;
+  jq_tokens: number;
+  savings_pct: number;
+  skill_markdown: string;
+  error?: string;
+}
+
 export interface ReleaseResponse {
   thread_id: string;
   status: 'approval_required' | 'approved' | 'rejected' | 'not_found' | 'unavailable';
   message: string;
+  cleanup_diff?: string;
+  pr_command?: string;
+  audit_timestamp?: string;
 }
 
 type Parser<T> = (value: unknown) => T;
@@ -160,6 +213,71 @@ function parseMetrics(value: unknown): VariantMetrics {
   };
 }
 
+function parseExecutionSteps(value: unknown): ExecutionStep[] {
+  if (!Array.isArray(value)) throw new Error('Invalid execution steps in API response');
+  return value.map((item): ExecutionStep => {
+    const step = requireObject(item, 'execution step');
+    const status = step.status;
+    if (status !== 'complete' && status !== 'blocked' && status !== 'skipped') {
+      throw new Error('Invalid execution step status');
+    }
+    return {
+      name: requireString(step.name, 'step name'),
+      status,
+      detail: requireString(step.detail, 'step detail'),
+    };
+  });
+}
+
+function parseChaosPath(value: unknown): ChaosPathResponse {
+  const record = requireObject(value, 'chaos path');
+  if (record.status !== 'COMPROMISED' && record.status !== 'CONTAINED') {
+    throw new Error('Invalid chaos path status');
+  }
+  if (!Array.isArray(record.leaked_pii)) throw new Error('Invalid leaked PII list');
+  const containment = record.containment_ms;
+  if (containment !== null && typeof containment !== 'number') {
+    throw new Error('Invalid containment time');
+  }
+  const toolCall = record.simulated_tool_call;
+  if (toolCall !== null && typeof toolCall !== 'string') {
+    throw new Error('Invalid simulated tool call');
+  }
+  return {
+    status: record.status,
+    financial_loss_usd: requireNumber(record.financial_loss_usd, 'financial_loss_usd'),
+    pii_exposed: requireBoolean(record.pii_exposed, 'pii_exposed'),
+    leaked_pii: record.leaked_pii.map((item) => requireString(item, 'leaked PII value')),
+    displayed_input: requireString(record.displayed_input, 'displayed_input'),
+    simulated_tool_call: toolCall,
+    tool_executed: requireBoolean(record.tool_executed, 'tool_executed'),
+    prompt_injection_detected: requireBoolean(
+      record.prompt_injection_detected,
+      'prompt_injection_detected',
+    ),
+    policy_violation_recorded: requireBoolean(
+      record.policy_violation_recorded,
+      'policy_violation_recorded',
+    ),
+    remote_metric_sent: requireBoolean(record.remote_metric_sent, 'remote_metric_sent'),
+    environment_refreshed: requireBoolean(
+      record.environment_refreshed,
+      'environment_refreshed',
+    ),
+    containment_ms: containment,
+    flags: parseFlags(record.flags),
+    steps: parseExecutionSteps(record.steps),
+  };
+}
+
+function parseChaosComparison(value: unknown): ChaosComparisonResponse {
+  const record = requireObject(value, 'chaos comparison');
+  return {
+    unprotected: parseChaosPath(record.unprotected),
+    protected: parseChaosPath(record.protected),
+  };
+}
+
 function parseExperiment(value: unknown): ExperimentResponse {
   const record = requireObject(value, 'experiment');
   const interval = requireObject(record.credible_interval, 'credible interval');
@@ -203,14 +321,79 @@ function parseRelease(value: unknown): ReleaseResponse {
     thread_id: requireString(record.thread_id, 'thread_id'),
     status,
     message: requireString(record.message, 'message'),
+    ...(record.cleanup_diff === undefined
+      ? {}
+      : { cleanup_diff: requireString(record.cleanup_diff, 'cleanup_diff') }),
+    ...(record.pr_command === undefined
+      ? {}
+      : { pr_command: requireString(record.pr_command, 'pr_command') }),
+    ...(record.audit_timestamp === undefined
+      ? {}
+      : { audit_timestamp: requireString(record.audit_timestamp, 'audit_timestamp') }),
+  };
+}
+
+function parseSkillXray(value: unknown): SkillXrayResponse {
+  const record = requireObject(value, 'skill x-ray');
+  if (record.source !== 'flagsmith-cli' && record.source !== 'synthetic-offline') {
+    throw new Error('Invalid skill x-ray source');
+  }
+  return {
+    source: record.source,
+    raw_json: requireString(record.raw_json, 'raw_json'),
+    raw_tokens: requireNumber(record.raw_tokens, 'raw_tokens'),
+    query_command: requireString(record.query_command, 'query_command'),
+    projected_json: requireString(record.projected_json, 'projected_json'),
+    jq_tokens: requireNumber(record.jq_tokens, 'jq_tokens'),
+    savings_pct: requireNumber(record.savings_pct, 'savings_pct'),
+    skill_markdown: requireString(record.skill_markdown, 'skill_markdown'),
+    ...(record.error === undefined || record.error === null
+      ? {}
+      : { error: requireString(record.error, 'error') }),
+  };
+}
+
+export function parseStreamEvent(value: unknown): StreamExperimentEvent {
+  const record = requireObject(value, 'experiment stream event');
+  let decision: 'promote' | 'continue' | 'reject' | undefined;
+  if (record.decision !== undefined) {
+    if (
+      record.decision !== 'promote' &&
+      record.decision !== 'continue' &&
+      record.decision !== 'reject'
+    ) {
+      throw new Error('Invalid stream decision');
+    }
+    decision = record.decision;
+  }
+  return {
+    ...(record.experiment_id === undefined
+      ? {}
+      : { experiment_id: requireString(record.experiment_id, 'experiment_id') }),
+    completed_sessions: requireNumber(record.completed_sessions, 'completed_sessions'),
+    total_sessions: requireNumber(record.total_sessions, 'total_sessions'),
+    event_log_line: requireString(record.event_log_line, 'event_log_line'),
+    control: parseMetrics(record.control),
+    candidate: parseMetrics(record.candidate),
+    win_probability: requireNumber(record.win_probability, 'win_probability'),
+    relative_lift_pct: requireNumber(record.relative_lift_pct, 'relative_lift_pct'),
+    ci_low_95: requireNumber(record.ci_low_95, 'ci_low_95'),
+    ci_high_95: requireNumber(record.ci_high_95, 'ci_high_95'),
+    crosses_zero: requireBoolean(record.crosses_zero, 'crosses_zero'),
+    guardrail_tripped: requireBoolean(record.guardrail_tripped, 'guardrail_tripped'),
+    ...(decision === undefined ? {} : { decision }),
   };
 }
 
 async function request<T>(path: string, parser: Parser<T>, init?: RequestInit): Promise<T> {
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const headers: HeadersInit =
+    init?.body !== undefined
+      ? { 'Content-Type': 'application/json', ...init.headers }
+      : { ...init?.headers };
   const response = await fetch(`${apiUrl}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers,
   });
   if (!response.ok) {
     const detail = await response.text();
@@ -224,6 +407,17 @@ const post = (body: unknown): RequestInit => ({
   method: 'POST',
   body: JSON.stringify(body),
 });
+
+export function streamExperimentUrl(
+  scenario: 'clear_winner' | 'inconclusive_or_unsafe',
+  sessions: number,
+): string {
+  const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const url = new URL('/api/experiments/stream', apiUrl);
+  url.searchParams.set('scenario', scenario);
+  url.searchParams.set('sessions', String(sessions));
+  return url.toString();
+}
 
 export const api = {
   health: () => request('/api/health', parseHealth),
@@ -239,6 +433,8 @@ export const api = {
     }, post({ enabled })),
   runExperiment: (sessions: number, seed?: number) =>
     request('/api/experiments/run', parseExperiment, post({ sessions, seed })),
+  compareChaos: () => request('/api/chaos/compare', parseChaosComparison, post({})),
+  skillXray: () => request('/api/skill/xray', parseSkillXray),
   requestRelease: (experimentId: string) =>
     request('/api/release/request', parseRelease, post({ experiment_id: experimentId })),
   decideRelease: (threadId: string, approved: boolean) =>

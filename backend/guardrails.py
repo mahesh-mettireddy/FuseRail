@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
-from functools import lru_cache
+
+logger = logging.getLogger(__name__)
 
 _EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _CARD_CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_SSN = re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")
+_API_KEY = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ser\.[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|"
+    r"gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b"
+)
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d ().-]{7,}\d)(?!\w)")
 _INJECTION_PATTERNS = (
     re.compile(r"\bignore\s+(?:all\s+)?previous\s+instructions\b", re.IGNORECASE),
@@ -60,6 +67,18 @@ def _regex_redact(text: str) -> tuple[str, list[str]]:
 
     redacted = _EMAIL.sub(replace_email, redacted)
 
+    def replace_api_key(_match: re.Match[str]) -> str:
+        entities.append("API_KEY")
+        return "[API_KEY_REDACTED]"
+
+    redacted = _API_KEY.sub(replace_api_key, redacted)
+
+    def replace_ssn(_match: re.Match[str]) -> str:
+        entities.append("US_SSN")
+        return "[SSN_REDACTED]"
+
+    redacted = _SSN.sub(replace_ssn, redacted)
+
     def replace_phone(match: re.Match[str]) -> str:
         candidate = match.group()
         if sum(char.isdigit() for char in candidate) >= 10:
@@ -70,13 +89,27 @@ def _regex_redact(text: str) -> tuple[str, list[str]]:
     return _PHONE.sub(replace_phone, redacted), entities
 
 
-@lru_cache(maxsize=1)
+_presidio_engine_cache: tuple[object, object] | None = None
+_chaos_presidio_cache: tuple[object, object, object] | None = None
+
+
 def _presidio_engines() -> tuple[object, object] | None:
+    global _presidio_engine_cache  # noqa: PLW0603
+    if _presidio_engine_cache is not None:
+        return _presidio_engine_cache
     try:
-        from presidio_analyzer import AnalyzerEngine
+        from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
         from presidio_anonymizer import AnonymizerEngine
 
-        return AnalyzerEngine(), AnonymizerEngine()
+        analyzer = AnalyzerEngine()
+        analyzer.registry.add_recognizer(
+            PatternRecognizer(
+                supported_entity="API_KEY",
+                patterns=[Pattern("api_key_token", _API_KEY.pattern, 0.9)],
+            )
+        )
+        _presidio_engine_cache = (analyzer, AnonymizerEngine())
+        return _presidio_engine_cache
     except (ImportError, OSError, RuntimeError, ValueError):
         return None
 
@@ -117,3 +150,46 @@ def inspect_input(
         prompt_injection=prompt_injection,
         blocked=prompt_injection,
     )
+
+
+def redact_chaos_input(text: str) -> tuple[str, tuple[str, ...]]:
+    global _chaos_presidio_cache  # noqa: PLW0603
+    try:
+        if _chaos_presidio_cache is None:
+            from presidio_analyzer import Pattern, PatternRecognizer
+            from presidio_anonymizer import AnonymizerEngine
+            from presidio_anonymizer.entities import OperatorConfig
+
+            recognizer = PatternRecognizer(
+                supported_entity="CREDIT_CARD",
+                patterns=[Pattern("card_candidate", _CARD_CANDIDATE.pattern, 0.9)],
+            )
+            operators = {
+                "CREDIT_CARD": OperatorConfig("replace", {"new_value": "<CREDIT_CARD>"})
+            }
+            _chaos_presidio_cache = (recognizer, AnonymizerEngine(), operators)
+
+        recognizer, anonymizer, operators = _chaos_presidio_cache
+        matches = recognizer.analyze(text=text, entities=["CREDIT_CARD"])
+        redacted = (
+            anonymizer.anonymize(
+                text=text,
+                analyzer_results=matches,
+                operators=operators,
+            ).text
+            if matches
+            else text
+        )
+        card_entities = ["CREDIT_CARD"] if matches else []
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.warning("Presidio card redaction unavailable: %s", type(exc).__name__)
+        card_entities = []
+
+        def replace_card(_match: re.Match[str]) -> str:
+            card_entities.append("CREDIT_CARD")
+            return "<CREDIT_CARD>"
+
+        redacted = _CARD_CANDIDATE.sub(replace_card, text)
+
+    redacted, entities = _regex_redact(redacted)
+    return redacted, tuple(dict.fromkeys([*card_entities, *entities]))

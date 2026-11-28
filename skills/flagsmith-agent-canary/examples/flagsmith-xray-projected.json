@@ -1,0 +1,22 @@
+[
+  {
+    "name": "support_agent_enabled",
+    "enabled": false
+  },
+  {
+    "name": "tool_issue_refund",
+    "enabled": false
+  },
+  {
+    "name": "pii_strict",
+    "enabled": true
+  },
+  {
+    "name": "prompt_variants_enabled",
+    "enabled": false
+  },
+  {
+    "name": "kill_switch",
+    "enabled": false
+  }
+]

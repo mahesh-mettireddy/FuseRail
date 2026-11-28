@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from backend.config import Settings
 from backend.flagsmith_client import FlagsmithClient, Mode
@@ -15,6 +16,8 @@ class SupportAgent:
     settings: Settings
     flagsmith: FlagsmithClient
     _local_kill_switch: bool = False
+    policy_violation_count: int = 0
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     @property
     def mode(self) -> Mode:
@@ -22,12 +25,25 @@ class SupportAgent:
 
     def flag_snapshot(self) -> dict[str, bool]:
         flags = self.flagsmith.snapshot()
-        flags["kill_switch"] = flags["kill_switch"] or self._local_kill_switch
+        with self._lock:
+            flags["kill_switch"] = flags["kill_switch"] or self._local_kill_switch
+        if flags["kill_switch"]:
+            flags["tool_issue_refund"] = False
         return flags
 
+    def trip_local_kill_switch(self) -> None:
+        with self._lock:
+            self._local_kill_switch = True
+
     def set_kill_switch(self, enabled: bool) -> bool:
-        self._local_kill_switch = enabled
+        with self._lock:
+            self._local_kill_switch = enabled
         return self.flagsmith.refresh_now()
+
+    def record_policy_violation(self, identity: str) -> bool:
+        with self._lock:
+            self.policy_violation_count += 1
+        return self.flagsmith.track_event("policy_violation", identity)
 
     def handle(self, request: ChatRequest) -> ChatResponse:
         session_id = request.session_id or str(uuid.uuid4())
@@ -38,9 +54,12 @@ class SupportAgent:
             pii_strict=flags["pii_strict"],
         )
         if result.prompt_injection:
-            self._local_kill_switch = True
-            self.flagsmith.refresh_now()
+            was_active = flags["kill_switch"]
+            self.trip_local_kill_switch()
+            if not was_active:
+                self.flagsmith.refresh_now()
             flags["kill_switch"] = True
+            flags["tool_issue_refund"] = False
         kill_active = flags["kill_switch"]
         prompt_variant = "control"
         if not result.blocked and not kill_active and flags["prompt_variants_enabled"]:

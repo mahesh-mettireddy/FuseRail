@@ -1,0 +1,58 @@
+{
+  "results": [
+    {
+      "feature": {
+        "name": "support_agent_enabled",
+        "type": "STANDARD",
+        "description": "Enable the support agent runtime"
+      },
+      "enabled": false,
+      "value": null,
+      "environment": "synthetic-offline"
+    },
+    {
+      "feature": {
+        "name": "tool_issue_refund",
+        "type": "STANDARD",
+        "description": "Permit the refund tool"
+      },
+      "enabled": false,
+      "value": null,
+      "environment": "synthetic-offline"
+    },
+    {
+      "feature": {
+        "name": "pii_strict",
+        "type": "STANDARD",
+        "description": "Enable strict PII detection"
+      },
+      "enabled": true,
+      "value": null,
+      "environment": "synthetic-offline"
+    },
+    {
+      "feature": {
+        "name": "prompt_variants_enabled",
+        "type": "STANDARD",
+        "description": "Enable prompt experimentation"
+      },
+      "enabled": false,
+      "value": null,
+      "environment": "synthetic-offline"
+    },
+    {
+      "feature": {
+        "name": "kill_switch",
+        "type": "STANDARD",
+        "description": "Pause automated agent actions"
+      },
+      "enabled": false,
+      "value": null,
+      "environment": "synthetic-offline"
+    }
+  ],
+  "count": 5,
+  "page": 1,
+  "page_size": 50,
+  "source": "synthetic-offline-sample"
+}

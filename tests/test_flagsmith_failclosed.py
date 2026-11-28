@@ -22,6 +22,7 @@ def test_missing_sdk_starts_offline_with_every_flag_false() -> None:
     assert client.mode == "fail_closed_offline"
     assert client.snapshot() == {name: False for name in FLAG_NAMES}
     assert client.refresh_now() is False
+    assert client.track_event("policy_violation", "offline-user") is False
 
 
 def test_non_server_side_key_is_rejected() -> None:
@@ -138,3 +139,73 @@ def test_experiment_variant_uses_flagsmith_exposure_api(monkeypatch) -> None:
     assert client.snapshot()["prompt_variants_enabled"] is True
     assert client.get_experiment_variant("stable-user-1") == "treatment"
     assert exposure_identities == ["stable-user-1"]
+
+
+def test_policy_violation_event_uses_flagsmith_event_api(monkeypatch) -> None:
+    events: list[tuple[str, str | None]] = []
+
+    class FakeSDK:
+        def __init__(
+            self,
+            environment_key: str,
+            default_flag_handler: object,
+            enable_local_evaluation: bool,
+            environment_refresh_interval_seconds: int,
+            enable_events: bool,
+        ) -> None:
+            return None
+
+        def track_event(self, event: str, identifier: str | None = None) -> None:
+            events.append((event, identifier))
+
+    def fake_import(name: str) -> object:
+        if name == "flagsmith":
+            return SimpleNamespace(Flagsmith=FakeSDK)
+        if name == "flagsmith.models":
+            return SimpleNamespace(DefaultFlag=lambda enabled, value: (enabled, value))
+        raise ImportError(name)
+
+    monkeypatch.setattr("backend.flagsmith_client.importlib.import_module", fake_import)
+    client = FlagsmithClient(_settings("ser.test", sdk_available=True))
+
+    assert client.track_event("policy_violation", "stable-user-9") is True
+    assert events == [("policy_violation", "stable-user-9")]
+
+
+def test_mode_recovers_to_live_after_transient_sdk_failure(monkeypatch) -> None:
+    attempts = {"count": 0}
+
+    class FakeFlags:
+        def is_feature_enabled(self, name: str) -> bool:
+            return name == "support_agent_enabled"
+
+    class FlakySDK:
+        def __init__(self, **_kwargs: object) -> None:
+            return None
+
+        def get_environment_flags(self) -> FakeFlags:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("transient network hiccup")
+            return FakeFlags()
+
+        def update_environment(self) -> None:
+            return None
+
+    def fake_import(name: str) -> object:
+        if name == "flagsmith":
+            return SimpleNamespace(Flagsmith=FlakySDK)
+        if name == "flagsmith.models":
+            return SimpleNamespace(DefaultFlag=lambda enabled, value: (enabled, value))
+        raise ImportError(name)
+
+    monkeypatch.setattr("backend.flagsmith_client.importlib.import_module", fake_import)
+    client = FlagsmithClient(_settings("ser.test", sdk_available=True))
+
+    assert client.mode == "live"
+    assert client.snapshot() == {name: False for name in FLAG_NAMES}
+    assert client.mode == "fail_closed_offline"
+
+    recovered = client.snapshot()
+    assert recovered["support_agent_enabled"] is True
+    assert client.mode == "live"

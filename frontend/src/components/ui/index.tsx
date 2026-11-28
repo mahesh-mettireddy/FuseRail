@@ -55,7 +55,7 @@ export function Button({
 }: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${buttonVariants[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint/60 disabled:cursor-not-allowed disabled:opacity-50 ${buttonVariants[variant]} ${className}`}
       {...props}
     >
       {children}
@@ -63,14 +63,20 @@ export function Button({
   );
 }
 
-export function Terminal({ children }: { children: ReactNode }) {
+export function Terminal({
+  children,
+  title = 'fuserail · replay',
+}: {
+  children: ReactNode;
+  title?: string;
+}) {
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-[#0a0c11] font-mono text-xs">
       <div className="flex items-center gap-1.5 border-b border-line px-3 py-2">
         <span className="h-2 w-2 rounded-full bg-danger/80" />
         <span className="h-2 w-2 rounded-full bg-amber/80" />
         <span className="h-2 w-2 rounded-full bg-mint/80" />
-        <span className="ml-2 text-[10px] text-muted">fuserail · replay</span>
+        <span className="ml-2 text-[10px] text-muted">{title}</span>
       </div>
       <div className="p-3 text-slate-300">{children}</div>
     </div>
