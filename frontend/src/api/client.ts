@@ -370,8 +370,10 @@ export function parseStreamEvent(value: unknown): StreamExperimentEvent {
 }
 
 function getApiBaseUrl(): string {
-  const raw = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-  return raw.endsWith('/') ? raw.slice(0, -1) : raw;
+  const explicit = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL;
+  if (explicit) return explicit.endsWith('/') ? explicit.slice(0, -1) : explicit;
+  if (import.meta.env.PROD) return '';
+  return 'http://localhost:8000';
 }
 
 async function request<T>(path: string, parser: Parser<T>, init?: RequestInit): Promise<T> {

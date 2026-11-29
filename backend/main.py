@@ -13,7 +13,8 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.bayesian import PosteriorComparison
 from backend.config import load_settings
@@ -467,3 +468,26 @@ def approve_release(request: ReleaseApprovalRequest) -> ReleaseApprovalResponse:
     if status == "not_found":
         raise HTTPException(status_code=404, detail="Release request not found")
     return _build_release_response(request.thread_id, status)
+
+
+# ---- Conditional static UI mount (single-container production) ----
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+if _FRONTEND_DIST.is_dir():
+    _dist_root = _FRONTEND_DIST.resolve()
+    _assets_dir = _dist_root / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=_assets_dir), name="static-assets")
+
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        if full_path:
+            candidate = (_dist_root / full_path).resolve()
+            if candidate.is_relative_to(_dist_root) and candidate.is_file():
+                return FileResponse(candidate)
+        index_file = _dist_root / "index.html"
+        if not index_file.is_file():
+            raise HTTPException(status_code=404, detail="Frontend bundle not found")
+        return FileResponse(index_file)
