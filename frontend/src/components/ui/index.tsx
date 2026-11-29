@@ -2,6 +2,10 @@ import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
 
 export type Tone = 'neutral' | 'ok' | 'warn' | 'bad';
 
+/** One focus treatment for every interactive element. */
+export const focusRing =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/60 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas';
+
 type CardProps = HTMLAttributes<HTMLDivElement> & { children: ReactNode };
 
 export function Card({ children, className = '', ...props }: CardProps) {
@@ -49,7 +53,7 @@ export function Dot({ tone = 'neutral', className = '' }: { tone?: Tone; classNa
 
 export function SectionLabel({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
-    <p className={`text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500 ${className}`}>
+    <p className={`text-[11px] font-medium uppercase tracking-[0.08em] text-muted ${className}`}>
       {children}
     </p>
   );
@@ -104,7 +108,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:cursor-not-allowed disabled:opacity-40 ${buttonVariants[variant]} ${buttonSizes[size]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${focusRing} ${buttonVariants[variant]} ${buttonSizes[size]} ${className}`}
       {...props}
     >
       {children}
@@ -125,7 +129,7 @@ export function PageHeader({
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         <h1 className="text-lg font-semibold tracking-tight text-zinc-50">{title}</h1>
-        <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
+        <p className="mt-0.5 text-[13px] text-muted">{subtitle}</p>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

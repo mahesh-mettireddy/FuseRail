@@ -103,6 +103,28 @@ function tintJson(source: string): ReactNode {
   return parts;
 }
 
+/** Section headings of SKILL.md, i.e. the workflow the skill takes an agent through. */
+function skillOutline(markdown: string): string[] {
+  return markdown
+    .split('\n')
+    .filter((line) => line.startsWith('## '))
+    .map((line) => line.slice(3).trim())
+    .filter(Boolean);
+}
+
+/** CLI tools the skill actually invokes, detected from its shell code blocks. */
+function skillCliTools(markdown: string): string[] {
+  const blocks = [...markdown.replace(/\r\n/g, '\n').matchAll(/```(?:sh|text)\n([\s\S]*?)```/g)].map((match) => match[1] ?? '').join('\n');
+  const candidates: [string, RegExp][] = [
+    ['flagsmith', /^\s*(?:skills\/\S+|flagsmith)\b/m],
+    ['--json --jq', /--jq\b/],
+    ['git', /^\s*git\s/m],
+    ['grep', /^\s*grep\s/m],
+    ['gh', /^\s*gh\s/m],
+  ];
+  return candidates.filter(([, pattern]) => pattern.test(blocks)).map(([name]) => name);
+}
+
 function formatInterval(interval: ReleaseGateProps['interval']): string {
   if (!interval) return '—';
   const unit = interval.unit === 'relative' ? '%' : 'pp';
@@ -206,10 +228,41 @@ export default function ReleaseGate({
 
   const diff = release?.status === 'approved' && release.cleanup_diff ? parseDiff(release.cleanup_diff) : null;
   const keptShare = xray && xray.raw_tokens > 0 ? Math.min(100, (xray.jq_tokens / xray.raw_tokens) * 100) : 0;
+  const skillSteps = xray ? skillOutline(xray.skill_markdown) : [];
+  const skillTools = xray ? skillCliTools(xray.skill_markdown) : [];
+
+  // Where the agent stops and asks a person: the LangGraph interrupt() boundary.
+  const steps: { label: string; detail: string; tone: Tone; done: boolean }[] = [
+    { label: 'Agent proposes', detail: 'canary result', tone: experimentId ? 'ok' : 'neutral', done: Boolean(experimentId) },
+    {
+      label: 'interrupt()',
+      detail: 'graph paused',
+      tone: !release
+        ? 'neutral'
+        : release.status === 'unavailable' || release.status === 'not_found'
+          ? 'bad'
+          : waiting
+            ? 'warn'
+            : 'ok',
+      done: Boolean(release),
+    },
+    {
+      label: 'Human decision',
+      detail: release?.status === 'approved' ? 'approved' : release?.status === 'rejected' ? 'rejected' : 'pending',
+      tone: release?.status === 'approved' ? 'ok' : release?.status === 'rejected' ? 'bad' : 'neutral',
+      done: release?.status === 'approved' || release?.status === 'rejected',
+    },
+    {
+      label: 'Cleanup PR',
+      detail: diff ? 'diff ready' : release?.status === 'rejected' ? 'not created' : 'after approval',
+      tone: diff ? 'ok' : 'neutral',
+      done: Boolean(diff),
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Release Gate" subtitle="Human approval before rollout." />
+      <PageHeader title="Release Gate" subtitle="The agent stops here and waits for a human yes." />
 
       <Card className="overflow-hidden">
         <div className="flex items-start gap-3 px-5 py-4">
@@ -218,26 +271,42 @@ export default function ReleaseGate({
           </span>
           <div className="min-w-0 flex-1">
             <h2 className={`text-sm font-semibold ${toneTitle[state.tone]}`}>{state.title}</h2>
-            <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
+            <p className="mt-0.5 text-[13px] text-muted">{subtitle}</p>
           </div>
           {experimentDecision && <Tag tone={experimentDecision === 'promote' && !guardrailTripped ? 'ok' : experimentDecision === 'continue' && !guardrailTripped ? 'warn' : 'bad'}>{experimentDecision}</Tag>}
         </div>
 
+        <ol aria-label="Approval flow" className="grid grid-cols-2 gap-px border-t border-white/[0.06] bg-white/[0.06] sm:grid-cols-4">
+          {steps.map((step, index) => (
+            <li key={step.label} className="flex items-center gap-2.5 bg-surface px-5 py-2.5">
+              <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border font-mono text-[10px] ${toneIcon[step.tone]}`}>
+                {step.done ? <Check size={11} /> : index + 1}
+              </span>
+              <span className="min-w-0">
+                <span className={`block truncate text-xs font-medium ${step.label === 'interrupt()' ? 'font-mono' : ''} ${step.tone === 'neutral' ? 'text-zinc-400' : toneTitle[step.tone]}`}>
+                  {step.label}
+                </span>
+                <span className="block truncate font-mono text-[11px] text-faint">{step.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-white/[0.06] px-5 py-3 font-mono text-[11px] sm:grid-cols-4">
           <div className="min-w-0">
-            <dt className="text-zinc-600">thread</dt>
+            <dt className="text-faint">thread</dt>
             <dd className="truncate text-zinc-300" title={release?.thread_id}>{release ? release.thread_id.slice(0, 8) : '—'}</dd>
           </div>
           <div className="min-w-0">
-            <dt className="text-zinc-600">95% CI</dt>
+            <dt className="text-faint">95% CI</dt>
             <dd className="truncate tabular-nums text-zinc-300">{formatInterval(interval)}</dd>
           </div>
           <div className="min-w-0">
-            <dt className="text-zinc-600">P(win)</dt>
+            <dt className="text-faint">P(win)</dt>
             <dd className="tabular-nums text-zinc-300">{winProbability !== null ? pct(winProbability) : '—'}</dd>
           </div>
           <div className="min-w-0">
-            <dt className="text-zinc-600">guardrail</dt>
+            <dt className="text-faint">guardrail</dt>
             <dd className="flex items-center gap-1.5 text-zinc-300">
               <Dot tone={canaryStatus.tone} />
               <span className={canaryStatus.tone === 'bad' ? 'text-red-400' : ''}>{canaryStatus.label}</span>
@@ -260,7 +329,7 @@ export default function ReleaseGate({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-elevated/60 px-5 py-3">
-          <p className="text-xs text-zinc-500">Records a decision only. No remote rollout runs.</p>
+          <p className="text-xs text-muted">Records a decision only. No remote rollout runs.</p>
           <div className="flex flex-wrap items-center gap-2">
             {!release && (
               <Button variant="primary" onClick={() => void requestApproval()} disabled={!experimentId || loading || busy}>
@@ -272,7 +341,12 @@ export default function ReleaseGate({
                 <Button variant="danger" onClick={() => void decide(false)} disabled={busy}>
                   Reject
                 </Button>
-                <Button variant="success" onClick={() => void decide(true)} disabled={busy || approveBlockedByPolicy}>
+                <Button
+                  variant={advisoryHold ? 'secondary' : 'success'}
+                  onClick={() => void decide(true)}
+                  disabled={busy || approveBlockedByPolicy}
+                  title={advisoryHold ? 'The canary has not met the promotion rule' : undefined}
+                >
                   Approve &amp; Generate Cleanup PR
                 </Button>
               </>
@@ -291,7 +365,7 @@ export default function ReleaseGate({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
             <div className="flex min-w-0 items-center gap-3">
               <h2 className="text-sm font-medium text-zinc-100">Cleanup PR</h2>
-              <span className="font-mono text-[11px] tabular-nums text-zinc-500">
+              <span className="font-mono text-[11px] tabular-nums text-muted">
                 {diff.files} files · <span className="text-emerald-400">+{diff.additions}</span>{' '}
                 <span className="text-red-400">−{diff.deletions}</span>
               </span>
@@ -318,11 +392,11 @@ export default function ReleaseGate({
                   }
                   const rowTone = row.kind === 'add' ? 'bg-emerald-500/[0.08]' : row.kind === 'del' ? 'bg-red-500/[0.08]' : '';
                   const sign = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ';
-                  const signTone = row.kind === 'add' ? 'text-emerald-400' : row.kind === 'del' ? 'text-red-400' : 'text-zinc-600';
+                  const signTone = row.kind === 'add' ? 'text-emerald-400' : row.kind === 'del' ? 'text-red-400' : 'text-faint';
                   return (
                     <tr key={index} className={rowTone}>
-                      <td className="w-10 select-none px-2 text-right tabular-nums text-zinc-600">{row.oldNo ?? ''}</td>
-                      <td className="w-10 select-none px-2 text-right tabular-nums text-zinc-600">{row.newNo ?? ''}</td>
+                      <td className="w-10 select-none px-2 text-right tabular-nums text-faint">{row.oldNo ?? ''}</td>
+                      <td className="w-10 select-none px-2 text-right tabular-nums text-faint">{row.newNo ?? ''}</td>
                       <td className="whitespace-pre pr-4 text-zinc-300">
                         <span className={`select-none pr-2 ${signTone}`}>{sign}</span>
                         {row.text}
@@ -335,7 +409,7 @@ export default function ReleaseGate({
           </div>
           {release.pr_command && (
             <div className="flex items-center gap-3 border-t border-white/[0.08] px-5 py-3">
-              <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400" title={release.pr_command}>
+              <code className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-zinc-400">
                 $ {release.pr_command}
               </code>
               <Button size="sm" variant="secondary" onClick={() => void copyText('pr', release.pr_command ?? '', 'PR command copied.')}>
@@ -345,7 +419,7 @@ export default function ReleaseGate({
             </div>
           )}
           {auditTimestamp && (
-            <p className="border-t border-white/[0.06] px-5 py-2 font-mono text-[11px] text-zinc-600">
+            <p className="border-t border-white/[0.06] px-5 py-2 font-mono text-[11px] text-faint">
               audit · approved {auditTimestamp} · thread {release.thread_id}
             </p>
           )}
@@ -356,7 +430,7 @@ export default function ReleaseGate({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-medium text-zinc-100">JSON Token Diet X-Ray</h2>
-            <p className="text-xs text-zinc-500">cl100k_base token counts</p>
+            <p className="text-xs text-muted">cl100k_base token counts</p>
           </div>
           <div className="flex items-center gap-2">
             <Tag tone={xray?.source === 'flagsmith-cli' ? 'ok' : 'neutral'}>
@@ -370,14 +444,19 @@ export default function ReleaseGate({
 
         <div className="space-y-5 px-5 py-5">
           {xrayError && <Callout tone="bad" role="alert">{xrayError}</Callout>}
-          {xray?.error && <Callout tone="neutral" role="status">{xray.error}</Callout>}
+          {xray?.error && (
+            <Callout tone="neutral" role="status">
+              Live CLI query unavailable, so this shows the checked-in sample.{' '}
+              <span className="font-mono text-[11px] text-muted">{xray.error}</span>
+            </Callout>
+          )}
 
           <div>
             <div className="flex items-baseline justify-between gap-3 font-mono text-[13px] tabular-nums">
               <span className="text-zinc-300">
                 {xray ? <>{xray.raw_tokens} → {xray.jq_tokens} tokens</> : '— tokens'}
               </span>
-              <span className={xray ? 'text-emerald-400' : 'text-zinc-600'}>
+              <span className={xray ? 'text-emerald-400' : 'text-faint'}>
                 {xray ? `−${xray.savings_pct.toFixed(1)}%` : '—'}
               </span>
             </div>
@@ -400,21 +479,46 @@ export default function ReleaseGate({
           </div>
 
           {xray && (
-            <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-4 sm:flex-row sm:items-center">
-              <code className="min-w-0 flex-1 break-all font-mono text-[11px] leading-5 text-zinc-500">$ {xray.query_command}</code>
-              <div className="flex shrink-0 items-center gap-3">
-                {copyMessage && (
-                  <span role="status" className={`text-xs ${copyFailed ? 'text-red-400' : 'text-zinc-400'}`}>{copyMessage}</span>
-                )}
-                <Button variant="secondary" onClick={() => void copyText('skill', xray.skill_markdown, 'SKILL.md copied.')}>
-                  {copied === 'skill' ? <Check size={13} /> : <Copy size={13} />}
-                  Copy SKILL.md
-                </Button>
-              </div>
-            </div>
+            <code className="block break-all border-t border-white/[0.06] pt-4 font-mono text-[11px] leading-5 text-muted">
+              $ {xray.query_command}
+            </code>
           )}
         </div>
       </Card>
+
+      {xray && (
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-medium text-zinc-100">Agent Skill · flagsmith-agent-canary</h2>
+              <p className="text-xs text-muted">One Flagsmith job, start to finish, over the CLI</p>
+            </div>
+            <div className="flex items-center gap-3">
+              {copyMessage && (
+                <span role="status" className={`text-xs ${copyFailed ? 'text-red-400' : 'text-zinc-400'}`}>{copyMessage}</span>
+              )}
+              <Button variant="secondary" onClick={() => void copyText('skill', xray.skill_markdown, 'SKILL.md copied.')}>
+                {copied === 'skill' ? <Check size={13} /> : <Copy size={13} />}
+                Copy SKILL.md
+              </Button>
+            </div>
+          </div>
+          <ol className="grid gap-px bg-white/[0.06] sm:grid-cols-2 lg:grid-cols-4">
+            {skillSteps.map((step, index) => (
+              <li key={step} className="flex items-baseline gap-3 bg-surface px-5 py-3">
+                <span className="font-mono text-[11px] tabular-nums text-faint">{String(index + 1).padStart(2, '0')}</span>
+                <span className="text-[13px] text-zinc-200">{step}</span>
+              </li>
+            ))}
+          </ol>
+          {skillTools.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] px-5 py-3">
+              <span className="font-mono text-[11px] text-muted">chains</span>
+              {skillTools.map((tool) => <Tag key={tool} className="normal-case">{tool}</Tag>)}
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }
@@ -424,9 +528,9 @@ function CodePane({ title, meta, body }: { title: string; meta: string; body: Re
     <div className="min-w-0 overflow-hidden rounded-md border border-white/[0.08] bg-canvas">
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-3 py-2">
         <span className="truncate font-mono text-[11px] font-medium text-zinc-400">{title}</span>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500">{meta}</span>
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{meta}</span>
       </div>
-      <pre className="max-h-64 overflow-auto p-3 font-mono text-[11px] leading-5 text-zinc-500">{body}</pre>
+      <pre className="max-h-64 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted">{body}</pre>
     </div>
   );
 }

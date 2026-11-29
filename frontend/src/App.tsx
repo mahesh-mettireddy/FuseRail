@@ -17,7 +17,7 @@ import {
 import CanaryExperiment from './components/CanaryExperiment';
 import LiveSandbox from './components/LiveSandbox';
 import ReleaseGate from './components/ReleaseGate';
-import TopFuseBar, { type View } from './components/TopFuseBar';
+import TopFuseBar, { type FuseNotice, type View } from './components/TopFuseBar';
 import { Button, Callout } from './components/ui';
 
 const closedFlags: Flags = {
@@ -51,6 +51,17 @@ export default function App() {
   const [xray, setXray] = useState<SkillXrayResponse | null>(null);
   const [xrayLoading, setXrayLoading] = useState(false);
   const [xrayError, setXrayError] = useState('');
+
+  const [notice, setNotice] = useState<FuseNotice | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+  const showNotice = useCallback((next: FuseNotice) => {
+    setNotice(next);
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 6000);
+  }, []);
+  useEffect(() => () => {
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+  }, []);
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -112,8 +123,19 @@ export default function App() {
     if (!health || busy) return;
     setBusy(true);
     setApiError('');
+    const enabling = health.flags.kill_switch !== true;
+    const started = performance.now();
     try {
-      const result = await api.setKillSwitch(health.flags.kill_switch !== true);
+      const result = await api.setKillSwitch(enabling);
+      const elapsed = Math.round(performance.now() - started);
+      showNotice(
+        result.remote_refreshed
+          ? {
+              text: `kill_switch ${enabling ? 'tripped' : 'reset'} · flagsmith refreshed in ${elapsed}ms`,
+              tone: enabling ? 'bad' : 'ok',
+            }
+          : { text: `kill_switch ${enabling ? 'tripped' : 'reset'} locally · flagsmith unreachable`, tone: 'warn' },
+      );
       setHealth((current) => (current ? {
         ...current,
         flags: {
@@ -202,6 +224,14 @@ export default function App() {
       const result = await api.compareChaos();
       setChaosComparison(result);
       setApiError('');
+      if (result.protected.flags.kill_switch) {
+        showNotice({
+          text: result.protected.environment_refreshed
+            ? 'tool_issue_refund tripped · flagsmith environment refreshed'
+            : 'tool_issue_refund tripped locally',
+          tone: 'bad',
+        });
+      }
       setHealth({
         status: 'ok',
         mode: result.protected.mode,
@@ -276,6 +306,7 @@ export default function App() {
         busy={busy}
         view={view}
         onViewChange={setView}
+        notice={notice}
       />
       <main className="mx-auto max-w-[1280px] space-y-6 px-6 py-6">
         {apiError && (
@@ -291,6 +322,7 @@ export default function App() {
           <LiveSandbox
             onChat={onChat}
             disabled={flags.kill_switch === true}
+            agentEnabled={flags.support_agent_enabled === true}
             comparison={chaosComparison}
             comparisonLoading={chaosLoading}
             comparisonError={chaosError}
@@ -336,7 +368,7 @@ export default function App() {
             }}
           />
         )}
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs text-zinc-600">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs text-faint">
           <span>FuseRail · open-source runtime safety for AI agents</span>
           <span className="font-mono text-[11px]">MIT</span>
         </footer>

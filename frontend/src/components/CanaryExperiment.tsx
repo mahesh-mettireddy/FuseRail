@@ -2,7 +2,7 @@ import { ArrowRight } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { ExperimentResponse, StreamExperimentEvent, VariantMetrics } from '../api/client';
 import { pct, signed } from '../lib/format';
-import { Button, Callout, Card, PageHeader, SectionLabel, Tag, type Tone } from './ui';
+import { Button, Callout, Card, focusRing, PageHeader, SectionLabel, Tag, type Tone } from './ui';
 
 type ArenaScenario = 'clear_winner' | 'inconclusive_or_unsafe';
 
@@ -127,7 +127,7 @@ export default function CanaryExperiment({
     <div className="space-y-6">
       <PageHeader
         title="Canary"
-        subtitle="Bayesian red-team canary."
+        subtitle="Prompt A/B on simulated traffic · ticket_resolved with a policy_violation guardrail."
         actions={
           <>
             <div role="radiogroup" aria-label="Arena scenario" className="flex h-8 items-center rounded-md border border-white/[0.08] bg-surface p-0.5">
@@ -141,7 +141,7 @@ export default function CanaryExperiment({
                     aria-checked={selected}
                     disabled={streaming}
                     onClick={() => onScenarioChange(option.id)}
-                    className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed ${
+                    className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed ${focusRing} ${
                       selected ? 'bg-white/[0.08] text-zinc-50' : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
@@ -195,7 +195,7 @@ export default function CanaryExperiment({
         <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-medium text-zinc-100">95% credible interval</h2>
-            <p className="text-xs text-zinc-500">{liveEvent ? 'Relative resolution lift' : 'Resolution rate difference'}</p>
+            <p className="text-xs text-muted">{liveEvent ? 'Relative resolution lift' : 'Resolution rate difference'}</p>
           </div>
           <Tag tone={verdict.tone}>{verdict.label}</Tag>
         </div>
@@ -225,7 +225,7 @@ export default function CanaryExperiment({
               </>
             )}
           </div>
-          <div className="relative mt-2 h-4 font-mono text-[11px] tabular-nums text-zinc-600">
+          <div className="relative mt-2 h-4 font-mono text-[11px] tabular-nums text-faint">
             {ticks.map((tick, index) => (
               <span
                 key={tick}
@@ -242,13 +242,13 @@ export default function CanaryExperiment({
           <dl className="mt-6 grid grid-cols-2 gap-6 border-t border-white/[0.06] pt-4 sm:grid-cols-3">
             <div>
               <dt><SectionLabel>Interval</SectionLabel></dt>
-              <dd className={`mt-1 font-mono text-sm tabular-nums ${hasData ? 'text-zinc-100' : 'text-zinc-600'}`}>
+              <dd className={`mt-1 font-mono text-sm tabular-nums ${hasData ? 'text-zinc-100' : 'text-faint'}`}>
                 {hasData ? `${signed(low, 1, unit)} to ${signed(high, 1, unit)}` : '—'}
               </dd>
             </div>
             <div>
               <dt><SectionLabel>P(candidate &gt; control)</SectionLabel></dt>
-              <dd className={`mt-1 font-mono text-sm tabular-nums ${winProbability !== null ? 'text-zinc-100' : 'text-zinc-600'}`}>
+              <dd className={`mt-1 font-mono text-sm tabular-nums ${winProbability !== null ? 'text-zinc-100' : 'text-faint'}`}>
                 {winProbability !== null ? pct(winProbability) : '—'}
               </dd>
             </div>
@@ -262,13 +262,13 @@ export default function CanaryExperiment({
             <Callout tone="warn" role="status" className="mt-5">
               {guardrailTripped
                 ? 'Guardrail tripped: the candidate regressed on policy violations, so promotion is blocked regardless of lift.'
-                : 'Inconclusive: the 95% credible interval crosses 0%, so a real improvement cannot be claimed yet.'}
+                : 'Inconclusive: the 95% credible interval crosses 0%, so a real improvement cannot be claimed yet. Collect more sessions to narrow it.'}
             </Callout>
           )}
 
           {activeExperimentId && !streaming && (
             <div className="mt-5 flex items-center justify-between gap-3">
-              <span className="truncate font-mono text-[11px] text-zinc-600">{activeExperimentId}</span>
+              <span className="truncate font-mono text-[11px] text-faint">{activeExperimentId}</span>
               <Button variant="ghost" size="sm" onClick={onNavigateToRelease}>
                 Open Release Gate <ArrowRight size={12} />
               </Button>
@@ -281,7 +281,7 @@ export default function CanaryExperiment({
         <Card className="flex min-w-0 flex-col">
           <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
             <h2 className="text-sm font-medium text-zinc-100">Event log</h2>
-            <span className="font-mono text-[11px] tabular-nums text-zinc-500">
+            <span className="font-mono text-[11px] tabular-nums text-muted">
               {liveEvent ? `${liveEvent.completed_sessions}/${liveEvent.total_sessions}` : '—'}
             </span>
           </div>
@@ -292,7 +292,7 @@ export default function CanaryExperiment({
               className="max-h-36 overflow-y-auto px-5 py-3 font-mono text-[11px] leading-5 text-zinc-400 [mask-image:linear-gradient(to_bottom,transparent,black_14px)] lg:absolute lg:inset-0 lg:max-h-none"
             >
               {feed.length === 0 ? (
-                <li className="text-zinc-600">Launch the arena to stream sessions.</li>
+                <li className="text-faint">Launch the arena to stream sessions.</li>
               ) : (
                 feed.map((line, index) => (
                   <li key={`${index}-${line}`} className={`truncate ${line.includes('policy_violation=1') ? 'text-red-400' : ''}`} title={line}>
@@ -333,7 +333,7 @@ function Kpi({
       <p className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums transition-colors duration-300 ${toneText[tone]}`}>
         {value}
       </p>
-      <p className={`mt-1 text-xs leading-5 tabular-nums ${captionTone === 'bad' ? 'text-red-400' : 'text-zinc-500'}`}>{caption}</p>
+      <p className={`mt-1 text-xs leading-5 tabular-nums ${captionTone === 'bad' ? 'text-red-400' : 'text-muted'}`}>{caption}</p>
     </div>
   );
 }
@@ -351,9 +351,9 @@ function ComparisonTable({ control, candidate }: { control: VariantMetrics | und
     <table className="w-full text-left text-xs">
       <thead>
         <tr className="border-b border-white/[0.06]">
-          <th scope="col" className="px-5 py-2 font-medium text-zinc-500">Metric</th>
-          <th scope="col" className="px-5 py-2 text-right font-medium text-zinc-500">Control</th>
-          <th scope="col" className="px-5 py-2 text-right font-medium text-zinc-500">Candidate</th>
+          <th scope="col" className="px-5 py-2 font-medium text-muted">Metric</th>
+          <th scope="col" className="px-5 py-2 text-right font-medium text-muted">Control</th>
+          <th scope="col" className="px-5 py-2 text-right font-medium text-muted">Candidate</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-white/[0.04]">

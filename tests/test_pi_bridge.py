@@ -60,3 +60,22 @@ def test_flagsmith_query_supports_sdk_flag_and_formatting(monkeypatch) -> None:
         ["flagsmith", "api", "api/v1/flags/", "--json", "--jq", ".[].name", "--sdk", "--no-input"]
     ]
     assert formatted == "flagsmith api api/v1/flags/ --json --jq '.[].name' --sdk --no-input"
+
+
+def test_failed_command_reports_first_stderr_line_without_secrets(monkeypatch) -> None:
+    import subprocess
+
+    def fake_subprocess_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess(
+            args=["flagsmith"],
+            returncode=1,
+            stdout="",
+            stderr="\nerror: invalid key ser.AbCdEfGhIjKlMnOp rejected\nmore detail\n",
+        )
+
+    monkeypatch.setattr("backend.pi_bridge.shutil.which", lambda _name: "flagsmith")
+    monkeypatch.setattr("backend.pi_bridge.subprocess.run", fake_subprocess_run)
+    result = run_flagsmith_query("api/v1/flags/", sdk=True)
+    assert not result.succeeded
+    assert result.error == "Command exited with status 1: error: invalid key [REDACTED] rejected"
+    assert "ser.AbCd" not in (result.error or "")

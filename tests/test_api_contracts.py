@@ -1,4 +1,5 @@
 import json
+import time
 
 from fastapi.testclient import TestClient
 
@@ -398,3 +399,17 @@ def test_dockerfile_installs_flagsmith_cli_before_dropping_privileges() -> None:
     text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
     assert "get.flagsmith.com" in text
     assert text.index("get.flagsmith.com") < text.index("USER user")
+
+
+def test_startup_warms_guardrails_without_blocking(monkeypatch) -> None:
+    import backend.main as main_module
+
+    calls: list[str] = []
+    monkeypatch.setattr(main_module, "redact_chaos_input", lambda text: calls.append(text))
+    with TestClient(app) as warm_client:
+        assert warm_client.get("/api/health").status_code == 200
+    for _ in range(50):
+        if calls:
+            break
+        time.sleep(0.02)
+    assert calls, "lifespan should warm the guardrail engines in the background"

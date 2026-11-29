@@ -1,13 +1,18 @@
 import type { Flags, Mode } from '../api/client';
-import { Button, Dot, type Tone } from './ui';
+import { Button, Dot, focusRing, type Tone } from './ui';
 
 export type View = 'sandbox' | 'canary' | 'release';
 
-export const views: { id: View; label: string }[] = [
-  { id: 'sandbox', label: 'Sandbox' },
-  { id: 'canary', label: 'Canary' },
-  { id: 'release', label: 'Release Gate' },
+export const views: { id: View; label: string; short: string }[] = [
+  { id: 'sandbox', label: 'Sandbox', short: 'Sandbox' },
+  { id: 'canary', label: 'Canary', short: 'Canary' },
+  { id: 'release', label: 'Release Gate', short: 'Release' },
 ];
+
+export interface FuseNotice {
+  text: string;
+  tone: Tone;
+}
 
 interface TopFuseBarProps {
   flags: Flags;
@@ -18,6 +23,7 @@ interface TopFuseBarProps {
   busy: boolean;
   view: View;
   onViewChange: (view: View) => void;
+  notice: FuseNotice | null;
 }
 
 interface Telemetry {
@@ -35,6 +41,13 @@ function FuseMark() {
   );
 }
 
+const noticeText: Record<Tone, string> = {
+  neutral: 'text-zinc-300',
+  ok: 'text-emerald-400',
+  warn: 'text-amber-400',
+  bad: 'text-red-400',
+};
+
 export default function TopFuseBar({
   flags,
   mode,
@@ -44,6 +57,7 @@ export default function TopFuseBar({
   busy,
   view,
   onViewChange,
+  notice,
 }: TopFuseBarProps) {
   const unavailable = mode === 'unavailable';
   const status: { label: string; tone: Tone } = unavailable
@@ -52,27 +66,21 @@ export default function TopFuseBar({
       ? { label: 'Live · 2s', tone: 'ok' }
       : { label: 'Fail-Closed', tone: 'warn' };
 
+  const onOff = (key: string): Telemetry => ({
+    key,
+    value: flags[key] ? 'on' : 'off',
+    tone: flags[key] ? 'ok' : 'neutral',
+  });
+  // Real Flagsmith feature names, so the strip maps 1:1 to the dashboard.
   const telemetry: Telemetry[] = [
+    onOff('support_agent_enabled'),
     {
-      key: 'agent',
-      value: flags.support_agent_enabled ? 'on' : 'off',
-      tone: flags.support_agent_enabled ? 'ok' : 'neutral',
-    },
-    {
-      key: 'refund_tool',
+      key: 'tool_issue_refund',
       value: killSwitchActive ? 'tripped' : flags.tool_issue_refund ? 'on' : 'off',
       tone: killSwitchActive ? 'bad' : flags.tool_issue_refund ? 'ok' : 'neutral',
     },
-    {
-      key: 'pii_shield',
-      value: flags.pii_strict ? 'strict' : 'base',
-      tone: flags.pii_strict ? 'ok' : 'neutral',
-    },
-    {
-      key: 'prompt_canary',
-      value: flags.prompt_variants_enabled ? 'on' : 'off',
-      tone: flags.prompt_variants_enabled ? 'ok' : 'neutral',
-    },
+    onOff('pii_strict'),
+    onOff('prompt_variants_enabled'),
     {
       key: 'kill_switch',
       value: killSwitchActive ? 'tripped' : 'armed',
@@ -88,13 +96,13 @@ export default function TopFuseBar({
           killSwitchActive ? 'border-t-2 border-t-red-500' : ''
         }`}
       >
-        <div className="mx-auto flex h-[52px] max-w-[1280px] items-center justify-between gap-4 px-6">
-          <div className="flex min-w-0 items-center gap-6">
+        <div className="mx-auto flex h-[52px] max-w-[1280px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
             <span className="flex items-center gap-2 text-zinc-100">
               <FuseMark />
-              <span className="text-sm font-semibold tracking-tight">FuseRail</span>
+              <span className="hidden text-sm font-semibold tracking-tight sm:inline">FuseRail</span>
             </span>
-            <nav aria-label="FuseRail views" className="flex items-center gap-0.5 overflow-x-auto">
+            <nav aria-label="FuseRail views" className="flex items-center gap-0.5">
               {views.map((item) => {
                 const selected = view === item.id;
                 return (
@@ -103,20 +111,21 @@ export default function TopFuseBar({
                     type="button"
                     onClick={() => onViewChange(item.id)}
                     aria-current={selected ? 'page' : undefined}
-                    className={`h-7 whitespace-nowrap rounded-md px-2.5 text-[13px] font-medium transition-colors ${
+                    className={`h-7 whitespace-nowrap rounded-md px-2 text-[13px] font-medium transition-colors sm:px-2.5 ${focusRing} ${
                       selected ? 'bg-white/[0.08] text-zinc-50' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
                     }`}
                   >
-                    {item.label}
+                    <span className="sm:hidden">{item.short}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
                   </button>
                 );
               })}
             </nav>
           </div>
           <div className="flex shrink-0 items-center gap-3">
-            <span className="hidden items-center gap-2 text-xs text-zinc-400 sm:flex" role="status">
+            <span className="flex items-center gap-2 text-xs text-zinc-400" role="status" title={status.label}>
               <Dot tone={status.tone} />
-              {status.label}
+              <span className="hidden sm:inline">{status.label}</span>
             </span>
             <Button
               size="sm"
@@ -130,20 +139,27 @@ export default function TopFuseBar({
         </div>
       </div>
       <div className="border-b border-white/[0.06] bg-strip">
-        <div className="mx-auto flex h-9 max-w-[1280px] items-center justify-between gap-6 overflow-x-auto px-6 font-mono text-[11px]">
-          <dl className="flex items-center gap-5">
-            {telemetry.map((item) => (
-              <div key={item.key} className="flex items-center gap-1.5 whitespace-nowrap">
-                <Dot tone={item.tone} />
-                <dt className="text-zinc-500">{item.key}</dt>
-                <dd className={item.tone === 'bad' ? 'text-red-400' : item.tone === 'warn' ? 'text-amber-400' : 'text-zinc-300'}>
-                  {item.value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <span className="hidden whitespace-nowrap text-zinc-600 lg:inline">
-            DefaultFlag(False) · refresh 2s · HITL required
+        <div className="mx-auto flex h-9 max-w-[1280px] items-center justify-between gap-6 px-4 font-mono text-[11px] sm:px-6">
+          <div className="flex min-w-0 items-center gap-4 overflow-x-auto [mask-image:linear-gradient(to_right,black_85%,transparent)] [scrollbar-width:none] xl:[mask-image:none]">
+            <span className="shrink-0 text-faint">flagsmith</span>
+            <dl className="flex items-center gap-4">
+              {telemetry.map((item) => (
+                <div key={item.key} className="flex items-center gap-1.5 whitespace-nowrap">
+                  <Dot tone={item.tone} />
+                  <dt className="text-muted">{item.key}</dt>
+                  <dd className={item.tone === 'bad' ? 'text-red-400' : item.tone === 'warn' ? 'text-amber-400' : 'text-zinc-300'}>
+                    {item.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          <span
+            role="status"
+            aria-live="polite"
+            className={`hidden shrink-0 whitespace-nowrap lg:inline ${notice ? noticeText[notice.tone] : 'text-faint'}`}
+          >
+            {notice ? notice.text : 'DefaultFlag(False) · 2s refresh'}
           </span>
         </div>
       </div>

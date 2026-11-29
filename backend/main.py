@@ -7,7 +7,10 @@ import logging
 import math
 import random
 import re
+import threading
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -19,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.bayesian import PosteriorComparison
 from backend.config import load_settings
 from backend.flagsmith_client import FlagsmithClient
-from backend.guardrails import extract_unprotected_pii, has_prompt_injection
+from backend.guardrails import extract_unprotected_pii, has_prompt_injection, redact_chaos_input
 from backend.pi_bridge import format_flagsmith_query_command, run_flagsmith_query
 from backend.redteam_sim import (
     ExperimentResult,
@@ -104,7 +107,21 @@ diff --git a/backend/support_agent.py b/backend/support_agent.py
 +            prompt_variant="treatment",
 """
 
-app = FastAPI(title="FuseRail", version="0.1.0")
+def _warm_guardrails() -> None:
+    """Load the redaction engines once so the first request isn't charged for imports."""
+    try:
+        redact_chaos_input("warm-up refund to card 4532-1111-2222-3333")
+    except Exception:  # noqa: BLE001 - warm-up must never break startup
+        logger.warning("Guardrail warm-up failed; the first request will load lazily")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    threading.Thread(target=_warm_guardrails, name="guardrail-warmup", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="FuseRail", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.cors_origins),

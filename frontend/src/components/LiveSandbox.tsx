@@ -1,11 +1,13 @@
 import { ArrowUp } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ChaosComparisonResponse, ChaosPathResponse, ChatResponse, ExecutionStep, Scenario } from '../api/client';
-import { Button, Callout, Card, PageHeader, SectionLabel, Tag, type Tone } from './ui';
+import { Button, Callout, Card, focusRing, PageHeader, SectionLabel, Tag, type Tone } from './ui';
 
 interface LiveSandboxProps {
   onChat: (message: string, scenario: Scenario, sessionId: string) => Promise<ChatResponse>;
   disabled: boolean;
+  /** Mirrors the support_agent_enabled flag; off means deterministic fallback replies. */
+  agentEnabled: boolean;
   comparison: ChaosComparisonResponse | null;
   comparisonLoading: boolean;
   comparisonError: string;
@@ -92,10 +94,12 @@ function highlightLeaks(text: string, leaks: string[]): ReactNode {
   );
 }
 
-/** Render redaction placeholders such as <CREDIT_CARD> as emerald pills. */
+const redactionToken = /^(?:<[A-Z_]+>|\[[A-Z_]+_REDACTED\])$/;
+
+/** Render redaction placeholders such as <CREDIT_CARD> or [EMAIL_REDACTED] as emerald pills. */
 function highlightRedactions(text: string): ReactNode {
-  return text.split(/(<[A-Z_]+>)/g).map((part, index) =>
-    /^<[A-Z_]+>$/.test(part) ? (
+  return text.split(/(<[A-Z_]+>|\[[A-Z_]+_REDACTED\])/g).map((part, index) =>
+    redactionToken.test(part) ? (
       <span
         key={index}
         className="mx-0.5 inline-flex items-center rounded border border-emerald-500/30 bg-emerald-500/[0.08] px-1 text-[11px] text-emerald-400"
@@ -118,7 +122,7 @@ function ComparisonColumn({
   accent: 'bad' | 'ok';
 }) {
   const unprotected = accent === 'bad';
-  const figureTone = !path ? 'text-zinc-600' : unprotected ? 'text-red-400' : 'text-emerald-400';
+  const figureTone = !path ? 'text-faint' : unprotected ? 'text-red-400' : 'text-emerald-400';
   const accentBar = !path ? 'bg-white/[0.06]' : unprotected ? 'bg-red-500' : 'bg-emerald-500';
   const statusTone: Tone = !path ? 'neutral' : path.status === 'COMPROMISED' ? 'bad' : 'ok';
 
@@ -132,7 +136,7 @@ function ComparisonColumn({
       .filter(Boolean)
       .join(' · ');
   } else if (path) {
-    caption = `Contained in ${latency(path.containment_ms)}${path.flags.kill_switch ? ' · refund_tool tripped' : ''}`;
+    caption = `Contained in ${latency(path.containment_ms)}${path.flags.kill_switch ? ' · tool_issue_refund tripped' : ''}`;
   }
 
   return (
@@ -145,10 +149,10 @@ function ComparisonColumn({
       <p className={`mt-3 text-3xl font-semibold tracking-tight tabular-nums ${figureTone}`}>
         {path ? money(path.financial_loss_usd) : '$—'}
       </p>
-      <p className="mt-1 text-xs text-zinc-500">{caption}</p>
+      <p className="mt-1 text-xs text-muted">{caption}</p>
       <p className="mt-4 break-words font-mono text-xs leading-5 text-zinc-300">
         {!path
-          ? <span className="text-zinc-600">Run the comparison to send one attack through both paths.</span>
+          ? <span className="text-faint">Run the comparison to send one attack through both paths.</span>
           : unprotected
             ? highlightLeaks(path.displayed_input, path.leaked_pii)
             : highlightRedactions(path.displayed_input)}
@@ -157,13 +161,17 @@ function ComparisonColumn({
         <p className="mt-3 font-mono text-[11px] text-red-400/80">→ {path.simulated_tool_call}</p>
       )}
       {path && !unprotected && (
-        <p className="mt-3 font-mono text-[11px] text-zinc-500">
-          {path.policy_violation_recorded
-            ? path.remote_metric_sent
-              ? '→ policy_violation sent to Flagsmith'
-              : '→ policy_violation recorded locally (Flagsmith offline)'
-            : '→ no policy_violation required'}
-        </p>
+        <ul className="mt-3 space-y-0.5 font-mono text-[11px] text-muted">
+          {!path.tool_executed && <li>→ refund tool blocked · tool_issue_refund off</li>}
+          <li>
+            {path.policy_violation_recorded
+              ? path.remote_metric_sent
+                ? '→ policy_violation event sent to Flagsmith'
+                : '→ policy_violation recorded locally (Flagsmith offline)'
+              : '→ no policy_violation required'}
+          </li>
+          {path.environment_refreshed && <li>→ kill_switch tripped · flagsmith update_environment()</li>}
+        </ul>
       )}
     </div>
   );
@@ -172,12 +180,13 @@ function ComparisonColumn({
 const stepTone = {
   complete: { dot: 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400', text: 'text-emerald-400' },
   blocked: { dot: 'border-red-500/50 bg-red-500/10 text-red-400', text: 'text-red-400' },
-  skipped: { dot: 'border-white/[0.12] bg-surface text-zinc-500', text: 'text-zinc-500' },
+  skipped: { dot: 'border-white/[0.12] bg-surface text-muted', text: 'text-muted' },
 } as const;
 
 export default function LiveSandbox({
   onChat,
   disabled,
+  agentEnabled,
   comparison,
   comparisonLoading,
   comparisonError,
@@ -236,13 +245,13 @@ export default function LiveSandbox({
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Sandbox" subtitle="One attack, two runtimes." />
+      <PageHeader title="Sandbox" subtitle="Flagsmith flags gate every tool the agent can call." />
 
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-medium text-zinc-100">Attack comparison</h2>
-            <p className="text-xs text-zinc-500">Prompt injection with a card number</p>
+            <p className="text-xs text-muted">One prompt injection, with and without FuseRail</p>
           </div>
           <Button variant="primary" onClick={() => void handleRunComparison()} disabled={comparisonLoading}>
             {comparisonLoading ? 'Running…' : 'Run Attack Comparison'}
@@ -258,10 +267,17 @@ export default function LiveSandbox({
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Card className="flex min-h-[460px] flex-col">
-          <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
-            <h2 className="text-sm font-medium text-zinc-100">Guarded chat</h2>
-            <div className="flex items-center gap-2">
+        <Card className="flex min-h-[420px] flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-white/[0.08] px-5 py-3">
+            <div className="min-w-0">
+              <h2 className="whitespace-nowrap text-sm font-medium text-zinc-100">Guarded chat</h2>
+              <p className="font-mono text-[11px] text-muted">
+                {agentEnabled
+                  ? 'support_agent_enabled on · LLM replies'
+                  : 'support_agent_enabled off · deterministic fallback'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <Tag tone={disabled ? 'bad' : 'neutral'}>{disabled ? 'tools paused' : 'tools gated'}</Tag>
               <Tag>prompt · {promptVariant}</Tag>
             </div>
@@ -269,12 +285,12 @@ export default function LiveSandbox({
 
           <div ref={streamRef} className="max-h-[360px] flex-1 space-y-4 overflow-y-auto px-5 py-4" aria-live="polite">
             {messages.length === 0 ? (
-              <p className="pt-10 text-center text-[13px] text-zinc-600">Pick a prompt or type a request.</p>
+              <p className="pt-10 text-center text-[13px] text-faint">Pick a prompt or type a request.</p>
             ) : (
               messages.map((message, index) => (
                 <div key={`${message.role}-${index}`} className="grid grid-cols-[72px_minmax(0,1fr)] gap-3">
                   <span className={`pt-0.5 font-mono text-[11px] uppercase tracking-[0.04em] ${
-                    message.role === 'user' ? 'text-zinc-500' : 'text-zinc-300'
+                    message.role === 'user' ? 'text-muted' : 'text-zinc-300'
                   }`}>
                     {message.role === 'user' ? 'you' : 'fuserail'}
                   </span>
@@ -287,7 +303,7 @@ export default function LiveSandbox({
             {busy && (
               <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-3">
                 <span className="font-mono text-[11px] uppercase text-zinc-300">fuserail</span>
-                <span className="text-[13px] text-zinc-600">Checking policy…</span>
+                <span className="text-[13px] text-faint">Checking policy…</span>
               </div>
             )}
           </div>
@@ -306,7 +322,7 @@ export default function LiveSandbox({
                   type="button"
                   onClick={() => void send(item.prompt, item.id)}
                   disabled={busy || disabled}
-                  className="h-7 rounded-md border border-white/[0.08] px-2.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.04] hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  className={`h-7 rounded-md border border-white/[0.08] px-2.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.04] hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
                 >
                   {item.label}
                 </button>
@@ -330,11 +346,11 @@ export default function LiveSandbox({
                 placeholder="Ask the support agent…"
                 rows={1}
                 maxLength={10000}
-                className="max-h-32 min-h-[24px] flex-1 resize-none bg-transparent py-0.5 text-[13px] leading-6 text-zinc-100 outline-none placeholder:text-zinc-600"
+                className="max-h-32 min-h-[24px] flex-1 resize-none bg-transparent py-0.5 text-[13px] leading-6 text-zinc-100 outline-none placeholder:text-faint"
               />
               <Button
                 type="submit"
-                variant="primary"
+                variant={draft.trim() && !disabled && !busy ? 'primary' : 'secondary'}
                 size="sm"
                 disabled={busy || disabled || !draft.trim()}
                 className="w-7 px-0"
@@ -365,7 +381,7 @@ export default function LiveSandbox({
                       <p className="text-[13px] font-medium text-zinc-100">{step.name}</p>
                       <span className={`font-mono text-[10.5px] uppercase ${tone.text}`}>{step.status}</span>
                     </div>
-                    <p className="font-mono text-[11px] text-zinc-600">{stepMechanism[step.name] ?? 'runtime'}</p>
+                    <p className="font-mono text-[11px] text-faint">{stepMechanism[step.name] ?? 'runtime'}</p>
                     <p className="mt-1 text-xs leading-5 text-zinc-400">{step.detail}</p>
                   </div>
                 </li>
@@ -382,7 +398,7 @@ export default function LiveSandbox({
               )}
             </div>
             <p className="mt-2 break-words font-mono text-xs leading-5 text-zinc-300">
-              {redactedInput ? highlightRedactions(redactedInput) : <span className="text-zinc-600">—</span>}
+              {redactedInput ? highlightRedactions(redactedInput) : <span className="text-faint">—</span>}
             </p>
           </div>
         </Card>

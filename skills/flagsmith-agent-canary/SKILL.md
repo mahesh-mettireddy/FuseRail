@@ -1,6 +1,6 @@
 ---
 name: flagsmith-agent-canary
-description: End-to-end Flagsmith CLI v2 workflow for AI agent canary rollouts, fail-closed CI gating, token-minimal Bayesian experiment audits (--json --jq), human-gated production promotion, and stale-flag cleanup PRs.
+description: End-to-end Flagsmith CLI v2 workflow for AI agent canary rollouts - fail-closed CI gating, token-minimal Bayesian experiment audits (--json --jq), kill-switch incident response, human-gated production promotion, and stale-flag cleanup PRs with git and gh.
 ---
 
 # Flagsmith Agent Canary
@@ -50,3 +50,48 @@ Every variation needs its own explicit `--key`; an omitted key can result in zer
 ## Bayesian release review
 
 Track `ticket_resolved` as the primary conversion and `policy_violation` as a guardrail. Keep identity assignment stable across repeat sessions. Estimate the posterior probability that treatment beats control and report the 95% credible interval. Continue or reject when the guardrail regresses or the evidence is uncertain. Only a separate, explicit human decision can authorize production rollout.
+
+Report the result in one line the human can check, for example: `P(win)=99.9% · 95% CI +25.9% to +188.7% · guardrail clear → promote`. If the interval crosses zero, say so and recommend collecting more sessions instead of promoting.
+
+## Put out a fire
+
+When a tool misbehaves in production, trip its flag first and investigate second:
+
+```sh
+flagsmith flag disable tool_issue_refund --no-input --yes
+flagsmith evaluate tool_issue_refund --test --json --no-input
+```
+
+The `--test` evaluation must now exit nonzero, because the flag is disabled. Only then report the fire as contained. Record what was disabled, when, and why in the incident note or PR description so the follow-up has a trail.
+
+## Promote the winner (after human approval)
+
+Stop and ask the human for an explicit yes before this step. Show the one-line review summary above. Only after approval, shift all traffic to the winning variant and verify it:
+
+```sh
+flagsmith flag update prompt_variant --weight treatment=100 --weight control=0 --no-input --yes
+flagsmith flag get prompt_variant --json --no-input
+```
+
+If the human declines or does not answer, leave the weights unchanged.
+
+## Clean up flag debt
+
+Once the winner is fully rolled out, remove the losing branch and the flag check in a reviewed pull request. The CLI chains with `git`, `grep` and `gh`:
+
+```sh
+git switch -c cleanup/prompt-variant
+grep -rn "prompt_variant" --include='*.py' --include='*.ts' --include='*.tsx' .
+# Edit each call site: keep the winning path, delete the control branch.
+git commit -am "Remove prompt_variant flag after canary promotion"
+gh pr create --title "Promote candidate prompt after canary review" \
+  --body "Canary promoted after human approval. Removes the control variant and the flag check."
+```
+
+Archive the feature only after the PR is merged and deployed, so no running code still reads it:
+
+```sh
+flagsmith feature update prompt_variant --archive --no-input --yes
+```
+
+Inspect a command's JSON shape once, then project later reads with `--jq` so the agent only receives the fields it needs. Record the token count of each call in the run log.

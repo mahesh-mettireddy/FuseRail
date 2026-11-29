@@ -31,12 +31,28 @@ def _run(command: list[str], timeout_seconds: int) -> BridgeResult:
             output="",
             error=f"Command failed: {type(exc).__name__}",
         )
+    if result.returncode == 0:
+        return BridgeResult(available=True, succeeded=True, output=result.stdout)
     return BridgeResult(
         available=True,
-        succeeded=result.returncode == 0,
+        succeeded=False,
         output=result.stdout,
-        error=None if result.returncode == 0 else f"Command exited with status {result.returncode}",
+        error=_describe_failure(result.returncode, result.stderr),
     )
+
+
+_SECRET_TOKEN = re.compile(
+    r"(?:sk-|ser\.|ghp_|gsk_|AIza|Bearer\s+|Api-Key\s+)[A-Za-z0-9._-]{6,}", re.IGNORECASE
+)
+
+
+def _describe_failure(returncode: int, stderr: str | None) -> str:
+    """Return a short, secret-free reason for a failed command."""
+    first_line = next((line.strip() for line in (stderr or "").splitlines() if line.strip()), "")
+    reason = _SECRET_TOKEN.sub("[REDACTED]", first_line)[:160]
+    if reason:
+        return f"Command exited with status {returncode}: {reason}"
+    return f"Command exited with status {returncode}"
 
 
 def run_pi_prompt(prompt: str, timeout_seconds: int = 60) -> BridgeResult:
