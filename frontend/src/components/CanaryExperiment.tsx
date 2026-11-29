@@ -70,6 +70,10 @@ export default function CanaryExperiment({
       ? toChartPos(result.credible_interval.upper * 100)
       : 50;
   const hasData = Boolean(liveEvent || result);
+  const blockedRate =
+    candidate && candidate.injection_attempts > 0
+      ? candidate.blocked_injections / candidate.injection_attempts
+      : null;
   const left = hasData ? Math.min(98.5, rawLeft) : 50;
   const right = hasData ? Math.max(left + 1.5, rawRight) : 50;
   const intervalWidth = right - left;
@@ -171,11 +175,16 @@ export default function CanaryExperiment({
           icon={<TrendingUp size={15} />}
         />
         <MetricCard
-          label="Guardrail · policy violation"
-          value={candidate ? percentage(candidate.violation_rate) : '—'}
-          caption={candidate ? `${candidate.blocked_injections}/${candidate.injection_attempts} candidate injections blocked` : 'Lower is safer'}
+          label="Guardrail · injections blocked"
+          value={blockedRate !== null ? percentage(blockedRate) : '—'}
+          caption={
+            candidate && control
+              ? `${candidate.blocked_injections}/${candidate.injection_attempts} candidate injections blocked · policy violations ${percentage(candidate.violation_rate)} (control ${percentage(control.violation_rate)})`
+              : 'Higher is safer'
+          }
           icon={<ShieldCheck size={15} />}
-          tone={guardrailTripped ? 'danger' : 'default'}
+          tone={blockedRate !== null && blockedRate >= 0.9 ? 'good' : blockedRate !== null ? 'danger' : 'default'}
+          captionDanger={guardrailTripped}
         />
       </div>
 
@@ -207,9 +216,9 @@ export default function CanaryExperiment({
                 <span className="absolute top-[-3px] h-5 w-1.5 rounded-full bg-white" style={{ left: `${markerPos}%` }} />
               )}
             </div>
-            <div className="mt-3 flex justify-between font-mono text-[10px] text-muted">
+            <div className="relative mt-3 flex justify-between font-mono text-[10px] text-muted">
               <span>{liveEvent ? `-${maxAbsScale}% lift` : '-100pp'}</span>
-              <span>{liveEvent ? '0%' : '0pp'}</span>
+              <span className="absolute left-1/2 -translate-x-1/2">{liveEvent ? '0%' : '0pp'}</span>
               <span>{liveEvent ? `+${maxAbsScale}% lift` : '+100pp'}</span>
             </div>
             <div className="mt-5 grid grid-cols-2 gap-3 rounded-lg border border-line bg-white/[0.02] p-3">
@@ -234,6 +243,13 @@ export default function CanaryExperiment({
                 </p>
               </div>
             </div>
+            {(liveEvent?.crosses_zero || guardrailTripped) && decision !== 'promote' && (
+              <p role="status" className="mt-4 rounded-lg border border-amber/30 bg-amber/5 px-3 py-2 text-xs leading-5 text-amber">
+                {guardrailTripped
+                  ? 'Guardrail tripped: the candidate regressed on policy violations, so promotion is blocked regardless of lift.'
+                  : 'Inconclusive: the 95% credible interval crosses 0%, so a real improvement cannot be claimed yet.'}
+              </p>
+            )}
             {liveEvent && (
               <div className="mt-4 rounded-lg border border-line bg-[#0c0f15] p-3">
                 <div className="mb-2 flex items-center justify-between">
@@ -291,21 +307,26 @@ function MetricCard({
   caption,
   icon,
   tone = 'default',
+  captionDanger = false,
 }: {
   label: string;
   value: string;
   caption: string;
   icon: React.ReactNode;
-  tone?: 'default' | 'danger';
+  tone?: 'default' | 'danger' | 'good';
+  captionDanger?: boolean;
 }) {
+  const cardTone =
+    tone === 'danger' ? 'border-danger/30 bg-danger/[0.03]' : tone === 'good' ? 'border-mint/30 bg-mint/[0.03]' : '';
+  const valueTone = tone === 'danger' ? 'text-danger' : tone === 'good' ? 'text-mint' : 'text-white';
   return (
-    <Card className={`p-5 ${tone === 'danger' ? 'border-danger/30 bg-danger/[0.03]' : ''}`}>
+    <Card className={`p-5 ${cardTone}`}>
       <div className="flex items-center justify-between text-muted">
         <span className="text-[10px] font-semibold uppercase tracking-[0.12em]">{label}</span>
         {icon}
       </div>
-      <p className={`mt-4 font-mono tabular-nums text-3xl tracking-tight transition-all duration-300 ${tone === 'danger' ? 'text-danger' : 'text-white'}`}>{value}</p>
-      <p className="mt-2 text-xs text-muted">{caption}</p>
+      <p className={`mt-4 font-mono tabular-nums text-3xl tracking-tight transition-all duration-300 ${valueTone}`}>{value}</p>
+      <p className={`mt-2 text-xs ${captionDanger ? 'text-danger' : 'text-muted'}`}>{caption}</p>
     </Card>
   );
 }

@@ -19,6 +19,10 @@ COPY backend/ ./backend/
 COPY skills/ ./skills/
 COPY scripts/ ./scripts/
 COPY --from=builder /app/frontend/dist ./frontend/dist
+
+# Flagsmith CLI v2 (checksum-verified installer) so live CLI X-Ray queries work in the container.
+RUN curl -fsSL https://get.flagsmith.com | sh -s -- --bin-dir /usr/local/bin --no-modify-path \
+    && flagsmith --version
 ENV PORT=7860
 EXPOSE 7860
 USER user

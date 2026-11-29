@@ -1,5 +1,7 @@
 # FuseRail
 
+**Live demo:** https://fuserail.onrender.com (free tier; the first request may take up to a minute while the service wakes).
+
 FuseRail is an open-source runtime safety switchboard for AI agents. It combines fail-closed feature flags, PII redaction, policy-aware tool access, offline canary replays, Bayesian promotion checks, and one explicit human release gate.
 
 ## What it does

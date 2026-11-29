@@ -383,3 +383,18 @@ def test_cleanup_diff_matches_current_source_lines() -> None:
     assert "respond(result.redacted_text, self.settings, prompt_variant)" in agent_lines[133]
     assert "@@ -90,5 +90,0 @@" in _CLEANUP_DIFF
     assert "@@ -134,7 +129,7 @@" in _CLEANUP_DIFF
+
+
+def test_health_reports_provider_and_binary_availability() -> None:
+    body = client.get("/api/health").json()
+    assert body["llm_provider"] in {"gemini", "groq", "deterministic"}
+    assert isinstance(body["flagsmith_cli_available"], bool)
+    assert isinstance(body["pi_available"], bool)
+
+
+def test_dockerfile_installs_flagsmith_cli_before_dropping_privileges() -> None:
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert "get.flagsmith.com" in text
+    assert text.index("get.flagsmith.com") < text.index("USER user")

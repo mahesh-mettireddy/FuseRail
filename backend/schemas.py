@@ -19,6 +19,9 @@ class HealthResponse(StrictModel):
     status: Literal["ok"]
     mode: Literal["live", "fail_closed_offline"]
     flags: dict[str, bool]
+    llm_provider: Literal["gemini", "groq", "deterministic"] = "deterministic"
+    flagsmith_cli_available: bool = False
+    pi_available: bool = False
 
 
 class ChatRequest(StrictModel):

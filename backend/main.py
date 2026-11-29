@@ -120,6 +120,15 @@ def health() -> HealthResponse:
         status="ok",
         mode=support_agent.mode,
         flags=support_agent.flag_snapshot(),
+        llm_provider=(
+            "gemini"
+            if settings.google_api_key
+            else "groq"
+            if settings.groq_api_key
+            else "deterministic"
+        ),
+        flagsmith_cli_available=settings.flagsmith_cli_available,
+        pi_available=settings.pi_available,
     )
 
 
