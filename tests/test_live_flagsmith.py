@@ -37,10 +37,14 @@ def _settings(*, api_key: str | None, env_key: str | None = "ser.test-environmen
 class FakeAdmin:
     """Records remote writes instead of calling the Flagsmith CLI."""
 
-    def __init__(self, *, succeed: bool = True) -> None:
+    def __init__(self, *, succeed: bool = True, variants: list[str] | None = None) -> None:
         self.calls: list[tuple[str, object]] = []
         self.succeed = succeed
         self.enabled = True
+        self.variants = variants if variants is not None else ["Variant_1"]
+
+    def variant_keys(self, _feature: str) -> list[str]:
+        return list(self.variants)
 
     def set_enabled(self, feature: str, enabled: bool) -> RemoteWrite:
         self.calls.append((feature, enabled))
@@ -244,13 +248,42 @@ def test_approve_endpoint_promotes_candidate_in_flagsmith(monkeypatch) -> None:
     body = client.post("/api/release/approve", json={"thread_id": thread, "approved": True}).json()
     assert body["status"] == "approved"
     assert body["remote_promoted"] is True
-    assert "promoted to candidate=100% in Flagsmith" in body["message"]
+    assert "candidate promoted to 100% in Flagsmith" in body["message"]
     assert body["cleanup_diff"].startswith("diff --git")
-    assert fake.calls == [("prompt_variant", {"candidate": 100})]
+    # The candidate key is discovered from Flagsmith, not assumed.
+    assert fake.calls == [("prompt_variant", {"Variant_1": 100})]
 
     reset = client.post("/api/release/reset", json={"thread_id": thread}).json()
     assert reset["remote_reset"] is True
-    assert fake.calls[-1] == ("prompt_variant", {"candidate": 50.0})
+    assert fake.calls[-1] == ("prompt_variant", {"Variant_1": 50.0})
+
+
+def test_promotion_refuses_to_guess_between_several_candidates(monkeypatch) -> None:
+    fake = FakeAdmin(variants=["Variant_1", "Variant_2"])
+    monkeypatch.setattr(main_module, "flagsmith_admin", fake)
+    if not main_module.release_controller.available:
+        pytest.skip("LangGraph unavailable")
+    thread = _request_release("exp-ambiguous")
+    body = client.post("/api/release/approve", json={"thread_id": thread, "approved": True}).json()
+    assert body["remote_promoted"] is False
+    assert "FLAGSMITH_CANDIDATE_VARIANT" in body["remote_error"]
+    assert fake.calls == [], "no write when the candidate is ambiguous"
+
+
+def test_variant_keys_are_read_from_the_environment_document(monkeypatch) -> None:
+    monkeypatch.setattr("backend.flagsmith_admin.shutil.which", lambda _name: "flagsmith")
+    seen: list[tuple[object, ...]] = []
+
+    def fake_query(*args: object) -> BridgeResult:
+        seen.append(args)
+        return BridgeResult(True, True, '["Variant_1"]')
+
+    admin = FlagsmithAdmin(_settings(api_key="org.admin-key"), query=fake_query)
+    assert admin.variant_keys("prompt_variant") == ["Variant_1"]
+    path, projection, _timeout, sdk = seen[0]
+    assert path == "api/v1/environment-document/" and sdk is True
+    assert '"prompt_variant"' in str(projection)
+    assert admin.variant_keys("bad name;") == "Feature name contains unsupported characters"
 
 
 def test_approve_without_remote_writes_omits_promotion_fields() -> None:

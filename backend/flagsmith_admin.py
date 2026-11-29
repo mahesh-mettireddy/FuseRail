@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -24,6 +25,7 @@ from backend.pi_bridge import BridgeResult, run_flagsmith_flag_update, run_flags
 logger = logging.getLogger(__name__)
 
 _DOCUMENT_PATH = "api/v1/environment-document/"
+_FEATURE_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _DOCUMENT_PROJECTION = "{api_key: .api_key, project: .project.id}"
 
 
@@ -110,6 +112,29 @@ class FlagsmithAdmin:
             elapsed_ms=elapsed,
             error=None if result.succeeded else result.error,
         )
+
+    def variant_keys(self, feature: str) -> list[str] | str:
+        """Multivariate option keys of ``feature`` in this environment, or an error string.
+
+        Read from the environment document with the server-side key, so it needs no Admin key.
+        """
+        if _FEATURE_NAME.fullmatch(feature) is None:
+            return "Feature name contains unsupported characters"
+        projection = (
+            f'[.feature_states[] | select(.feature.name == "{feature}")'
+            " | (.multivariate_feature_state_values // [])[]"
+            " | .multivariate_feature_option.key | select(. != null)]"
+        )
+        result = self._query(_DOCUMENT_PATH, projection, 15, True)
+        if not result.succeeded:
+            return result.error or "Variant discovery failed"
+        try:
+            keys = json.loads(result.output)
+        except ValueError:
+            return "Variant discovery returned invalid JSON"
+        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            return "Variant discovery returned an unexpected shape"
+        return keys
 
     def set_enabled(self, feature: str, enabled: bool) -> RemoteWrite:
         return self._write(feature, enabled=enabled)

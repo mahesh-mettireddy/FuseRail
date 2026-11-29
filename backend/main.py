@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.bayesian import PosteriorComparison
 from backend.config import load_settings
-from backend.flagsmith_admin import FlagsmithAdmin
+from backend.flagsmith_admin import FlagsmithAdmin, RemoteWrite
 from backend.flagsmith_client import FlagsmithClient, normalise_variant
 from backend.guardrails import extract_unprotected_pii, has_prompt_injection, redact_chaos_input
 from backend.pi_bridge import format_flagsmith_query_command, run_flagsmith_query
@@ -64,16 +64,47 @@ settings = load_settings()
 flagsmith = FlagsmithClient(settings)
 flagsmith_admin = FlagsmithAdmin(settings)
 support_agent = SupportAgent(settings=settings, flagsmith=flagsmith, admin=flagsmith_admin)
-# The experiment flag and the variant key a human approval rolls out to everyone.
+# The experiment flag a human approval rolls out. Its candidate variant key is read from
+# Flagsmith (or pinned with FLAGSMITH_CANDIDATE_VARIANT); "control" is the flag's own value.
 _EXPERIMENT_FLAG = "prompt_variant"
-_CANDIDATE_VARIANT = os.getenv("FLAGSMITH_CANDIDATE_VARIANT", "candidate").strip() or "candidate"
+_CANDIDATE_OVERRIDE = os.getenv("FLAGSMITH_CANDIDATE_VARIANT", "").strip() or None
 _CANARY_SPLIT = 50.0
 
 
-def _promote_candidate(_experiment_id: str) -> PromotionResult:
-    write = flagsmith_admin.set_weights(_EXPERIMENT_FLAG, {_CANDIDATE_VARIANT: 100})
+def _candidate_variant() -> str | RemoteWrite:
+    """The single candidate variant key of the experiment flag, or a failed write to return."""
+    if _CANDIDATE_OVERRIDE:
+        return _CANDIDATE_OVERRIDE
+    if not flagsmith_admin.enabled:
+        return RemoteWrite(attempted=False, succeeded=False)
+    keys = flagsmith_admin.variant_keys(_EXPERIMENT_FLAG)
+    if isinstance(keys, str):
+        return RemoteWrite(attempted=True, succeeded=False, error=keys)
+    candidates = [key for key in keys if key.lower() != "control"]
+    if len(candidates) != 1:
+        return RemoteWrite(
+            attempted=True,
+            succeeded=False,
+            error=(
+                f"{_EXPERIMENT_FLAG} has {len(candidates)} candidate variants; "
+                "set FLAGSMITH_CANDIDATE_VARIANT to choose one."
+            ),
+        )
+    return candidates[0]
+
+
+def _set_candidate_weight(weight: float) -> tuple[RemoteWrite, str | None]:
+    variant = _candidate_variant()
+    if isinstance(variant, RemoteWrite):
+        return variant, None
+    write = flagsmith_admin.set_weights(_EXPERIMENT_FLAG, {variant: weight})
     if write.succeeded:
         flagsmith.refresh_now()
+    return write, variant
+
+
+def _promote_candidate(_experiment_id: str) -> PromotionResult:
+    write, _variant = _set_candidate_weight(100)
     return PromotionResult(attempted=write.attempted, succeeded=write.succeeded, error=write.error)
 
 
@@ -545,8 +576,8 @@ def _build_release_response(thread_id: str, status: str) -> ReleaseApprovalRespo
             response.remote_promoted = promotion.succeeded
             response.remote_error = promotion.error
             response.message = (
-                f"Human approval recorded; {_EXPERIMENT_FLAG} promoted to "
-                f"{_CANDIDATE_VARIANT}=100% in Flagsmith."
+                f"Human approval recorded; {_EXPERIMENT_FLAG} candidate promoted to "
+                "100% in Flagsmith."
                 if promotion.succeeded
                 else "Human approval recorded; the Flagsmith rollout failed, so nothing changed."
             )
@@ -556,9 +587,8 @@ def _build_release_response(thread_id: str, status: str) -> ReleaseApprovalRespo
 @app.post("/api/release/reset", response_model=ReleaseResetResponse)
 def reset_release(_request: ReleaseResetRequest) -> ReleaseResetResponse:
     """Restore the canary split after a demo promotion."""
-    write = flagsmith_admin.set_weights(_EXPERIMENT_FLAG, {_CANDIDATE_VARIANT: _CANARY_SPLIT})
+    write, _variant = _set_candidate_weight(_CANARY_SPLIT)
     if write.succeeded:
-        flagsmith.refresh_now()
         split = f"{_CANARY_SPLIT:g}/{100 - _CANARY_SPLIT:g}"
         message = f"{_EXPERIMENT_FLAG} restored to a {split} split."
     elif not write.attempted:

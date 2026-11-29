@@ -129,7 +129,9 @@ export default function App() {
       const result = await api.setKillSwitch(enabling);
       const elapsed = Math.round(performance.now() - started);
       showNotice(
-        result.remote_updated
+        result.remote_error
+          ? { text: `kill_switch ${enabling ? 'tripped' : 'reset'} locally · flagsmith write failed`, tone: 'warn' }
+          : result.remote_updated
           ? {
               text: `tool_issue_refund ${enabling ? 'disabled' : 're-enabled'} in flagsmith · ${elapsed}ms`,
               tone: enabling ? 'bad' : 'ok',

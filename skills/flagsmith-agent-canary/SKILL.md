@@ -69,11 +69,11 @@ The `--test` evaluation must now exit nonzero, because the flag is disabled. Onl
 Stop and ask the human for an explicit yes before this step. Show the one-line review summary above. Only after approval, shift all traffic to the winning variant and verify it:
 
 ```sh
-flagsmith flag update prompt_variant --weight candidate=100 -p <project-id> -e <client-environment-key> --json --no-input --yes
+flagsmith flag update prompt_variant --weight <candidate-variant-key>=100 -p <project-id> -e <client-environment-key> --json --no-input --yes
 flagsmith flag get prompt_variant --json --no-input
 ```
 
-Weight variants by their key. `control` is reserved for the share no variant claims, so it cannot be weighted directly: giving `candidate` 100% leaves control 0%. Admin commands need `FLAGSMITH_API_KEY` plus a project and the client-side environment key; read both from `flagsmith api --sdk api/v1/environment-document/ --jq '{api_key, project: .project.id}'` so the server-side key never appears on a command line.
+Weight variants by their key, as Flagsmith stores it (for example `Variant_1`); read the keys with `flagsmith feature variant list prompt_variant --json`. `control` is reserved for the share no variant claims, so it cannot be weighted directly: giving the candidate 100% leaves control 0%. Admin commands need an Organisation API key in `FLAGSMITH_API_KEY` (`prefix.secret`); legacy user tokens are rejected. Admin commands need `FLAGSMITH_API_KEY` plus a project and the client-side environment key; read both from `flagsmith api --sdk api/v1/environment-document/ --jq '{api_key, project: .project.id}'` so the server-side key never appears on a command line.
 
 If the human declines or does not answer, leave the weights unchanged.
 

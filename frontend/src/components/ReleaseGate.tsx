@@ -341,6 +341,13 @@ export default function ReleaseGate({
           <Callout tone="bad" role="alert" className="mx-5 mb-4">{localError || error}</Callout>
         )}
 
+        {release?.remote_error && (
+          <Callout tone="warn" role="status" className="mx-5 mb-4">
+            Flagsmith rollout did not run.{' '}
+            <span className="font-mono text-[11px] text-muted">{release.remote_error}</span>
+          </Callout>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-elevated/60 px-5 py-3">
           <p className="text-xs text-muted">
             {remoteWrites
