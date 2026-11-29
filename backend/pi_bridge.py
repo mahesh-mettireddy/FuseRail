@@ -4,6 +4,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 
 
@@ -17,12 +18,15 @@ class BridgeResult:
 
 def _run(command: list[str], timeout_seconds: int) -> BridgeResult:
     try:
+        # A neutral working directory keeps the CLI from discovering a stray flagsmith.json;
+        # credentials come from the inherited environment variables only.
         result = subprocess.run(
             command,
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
             check=False,
+            cwd=tempfile.gettempdir(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return BridgeResult(
@@ -103,6 +107,62 @@ def run_flagsmith_query(
         return BridgeResult(
             False, False, "", "Flagsmith CLI is unavailable; fail-closed offline mode."
         )
+    return _run([executable, *args], timeout_seconds)
+
+
+_FEATURE_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_CLIENT_ENVIRONMENT_KEY = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+
+def build_flagsmith_flag_update_args(
+    feature: str,
+    *,
+    project_id: int,
+    environment_key: str,
+    enabled: bool | None = None,
+    weights: dict[str, float] | None = None,
+) -> list[str]:
+    """Arguments for a non-interactive `flagsmith flag update` on the environment default."""
+    if _FEATURE_NAME.fullmatch(feature) is None:
+        raise ValueError("Feature name contains unsupported characters")
+    if project_id <= 0:
+        raise ValueError("Project id must be positive")
+    # The CLI takes the client-side key here; a server-side key is a secret and is refused.
+    key_is_client_side = _CLIENT_ENVIRONMENT_KEY.fullmatch(environment_key) is not None
+    if environment_key.startswith("ser.") or not key_is_client_side:
+        raise ValueError("A client-side environment key is required for flag updates")
+    if enabled is None and not weights:
+        raise ValueError("Nothing to update")
+    args = ["flag", "update", feature]
+    if enabled is not None:
+        args.append("--enable" if enabled else "--disable")
+    for variant, weight in (weights or {}).items():
+        if _FEATURE_NAME.fullmatch(variant) is None or not 0 <= weight <= 100:
+            raise ValueError("Invalid variant weight")
+        args.extend(["--weight", f"{variant}={weight:g}"])
+    args.extend(["-p", str(project_id), "-e", environment_key, "--json", "--no-input", "--yes"])
+    return args
+
+
+def run_flagsmith_flag_update(
+    feature: str,
+    *,
+    project_id: int,
+    environment_key: str,
+    enabled: bool | None = None,
+    weights: dict[str, float] | None = None,
+    timeout_seconds: int = 15,
+) -> BridgeResult:
+    args = build_flagsmith_flag_update_args(
+        feature,
+        project_id=project_id,
+        environment_key=environment_key,
+        enabled=enabled,
+        weights=weights,
+    )
+    executable = shutil.which("flagsmith")
+    if executable is None:
+        return BridgeResult(False, False, "", "Flagsmith CLI is unavailable; remote write skipped.")
     return _run([executable, *args], timeout_seconds)
 
 

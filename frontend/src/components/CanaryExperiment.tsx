@@ -170,7 +170,9 @@ export default function CanaryExperiment({
         <Kpi
           label="Exposures"
           value={sessions !== undefined ? sessions.toLocaleString() : '—'}
-          caption={control && candidate ? `Control ${control.exposures} · candidate ${candidate.exposures}` : 'Persistent user IDs'}
+          caption={control && candidate
+            ? `${liveEvent?.flagsmith_live ? 'Flagsmith-assigned · ' : ''}control ${control.exposures} · candidate ${candidate.exposures}`
+            : 'Persistent user IDs'}
         />
         <Kpi
           label="Resolution Lift"
@@ -279,9 +281,27 @@ export default function CanaryExperiment({
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="flex min-w-0 flex-col">
-          <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
-            <h2 className="text-sm font-medium text-zinc-100">Event log</h2>
-            <span className="font-mono text-[11px] tabular-nums text-muted">
+          <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 py-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-medium text-zinc-100">Event log</h2>
+              <p
+                role="status"
+                className={`font-mono text-[11px] tabular-nums ${
+                  liveEvent?.flagsmith_events_sent ? 'text-emerald-400' : 'text-muted'
+                }`}
+              >
+                {!liveEvent
+                  ? 'exposures and conversions per persistent ID'
+                  : liveEvent.flagsmith_events_sent > 0
+                    ? `${liveEvent.flagsmith_events_sent} events sent to Flagsmith`
+                    : liveEvent.flagsmith_live
+                      ? streaming
+                        ? `${liveEvent.flagsmith_events_queued} events queued for Flagsmith`
+                        : 'Flagsmith event delivery did not confirm'
+                      : 'offline · no events sent to Flagsmith'}
+              </p>
+            </div>
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">
               {liveEvent ? `${liveEvent.completed_sessions}/${liveEvent.total_sessions}` : '—'}
             </span>
           </div>

@@ -9,7 +9,7 @@ FuseRail is an open-source runtime safety switchboard for AI agents. It combines
 - **Runtime protection:** server-side Flagsmith evaluation with false defaults, prompt-injection blocking, local emergency kill switch, stable prompt-variant exposure events, and `API_KEY` (`sk-*`, `ser.*`, `ghp_*`, `gsk_*`, `AIza*`), `US_SSN`, email, phone, and Luhn-validated credit-card redaction in chat (with candidate card masking in chaos comparison). Microsoft Presidio is optional and lazy-loaded; deterministic redaction remains available without it or an NLP model.
 - **Offline replay:** boots without credentials, Flagsmith CLI, Pi, or provider keys. Missing flags produce `DefaultFlag(False)` semantics, tool permissions remain disabled, and chat uses a deterministic responder.
 - **Canary experiments:** simulates persistent session assignments with `ticket_resolved` as the primary conversion and `policy_violation` as a guardrail. Bayesian comparison reports the probability of treatment beating control and a 95% credible interval. Simulation output is not production telemetry.
-- **Release control:** a LangGraph checkpointed interrupt pauses rollout requests for one explicit human decision. Approval records a decision; it does not itself claim to deploy a flag or open a cleanup PR.
+- **Release control:** a LangGraph checkpointed interrupt pauses rollout requests for one explicit human decision. After a human approves, a LangGraph `promote` node sets the candidate variant to 100% in Flagsmith (when `FLAGSMITH_API_KEY` is configured). FuseRail previews the cleanup PR but never opens it.
 - **Portable skill:** `skills/flagsmith-agent-canary/SKILL.md` and its scripts use the Flagsmith CLI v2 and fail closed when required tools or configuration are missing.
 
 No paid service is required for local development. Live Flagsmith and model integrations are optional and depend on the provider's available free tier and limits.
@@ -41,20 +41,21 @@ For an offline startup, leave all optional `.env` values blank. The API reports 
 | --- | --- | --- |
 | `GET` | `/api/health` | Runtime mode and effective flags |
 | `POST` | `/api/chat` | Inspect, redact, and safely respond to a sandbox request |
-| `POST` | `/api/kill-switch` | Set the local emergency switch |
+| `POST` | `/api/kill-switch` | Set the local emergency switch; with an Admin API key, also disable or re-enable `tool_issue_refund` in Flagsmith |
 | `POST` | `/api/chaos/compare` | Compare simulated unprotected and guarded paths; no refund is executed |
 | `POST` | `/api/experiments/run` | Run an offline experiment replay |
 | `GET` | `/api/experiments/stream?scenario=clear_winner&sessions=300` | Stream synthetic persistent-ID canary batches as SSE |
 | `GET` | `/api/skill/xray` | Compare raw/projected Flagsmith JSON and return the canary skill text |
 | `POST` | `/api/release/request` | Pause at the human release boundary |
 | `GET` | `/api/release/{thread_id}` | Read release decision state |
-| `POST` | `/api/release/approve` | Record a decision and, when approved, return a cleanup diff/PR command preview |
+| `POST` | `/api/release/approve` | Resume the paused graph with the human decision; when approved, promote the candidate in Flagsmith (if configured) and return a cleanup diff/PR command preview |
+| `POST` | `/api/release/reset` | Restore the `prompt_variant` canary split after a promotion |
 
 Requests and responses are strict Pydantic contracts in `backend/schemas.py`. All routes are under `/api`.
 
 The control API is intended for local use and has no authentication middleware. Keep it bound to loopback; add identity and access controls before exposing it beyond a trusted workstation.
 
-The chaos comparison is a demonstration: its unprotected refund is simulated, while the protected path applies the local fuse and attempts a Flagsmith environment refresh and `policy_violation` event when the SDK is configured. The streaming arena uses generated sessions and is not production telemetry. Release approval returns a preview only; it never runs the `gh pr create` command or performs a remote rollout.
+The chaos comparison is a demonstration: its unprotected refund is simulated, while the protected path applies the local fuse and attempts a Flagsmith environment refresh and `policy_violation` event when the SDK is configured. The streaming arena generates simulated sessions. In live mode each persistent identity (`user_0001`…) is bucketed by Flagsmith through `get_experiment_flag("prompt_variant")`, which records the exposure, and its simulated `ticket_resolved` / `policy_violation` outcomes are sent with `track_event`, so the traffic is synthetic but the experiment data in Flagsmith is real. With `FLAGSMITH_API_KEY` set, the kill switch and an approved release change flags in Flagsmith through the Flagsmith CLI. The cleanup diff and `gh pr create` command are previews; FuseRail never runs `gh`.
 
 ## Flagsmith notes
 
@@ -62,7 +63,9 @@ The chaos comparison is a demonstration: its unprotected refund is simulated, wh
 - Enable `prompt_variants_enabled` and an experiment-backed `prompt_variant` feature to record identity exposures. Without them, the control prompt remains in use.
 - Feature defaults fail closed. Local evaluation requests a two-second refresh interval and enables SDK events where supported; `update_environment()` is called after local kill-switch changes.
 - Keep kill-switch containment local and immediate. A remote environment refresh is attempted after the local state change; network propagation time cannot be guaranteed by this application.
-- Use explicit variation keys and weights when creating multivariate features. Consult the installed CLI's `--help`; no authenticated mutation is executed by the offline simulator.
+- Use explicit variation keys and weights when creating multivariate features. Approval sets the `candidate` variant (override with `FLAGSMITH_CANDIDATE_VARIANT`) to 100%; `control` is the remainder and cannot be weighted directly.
+- Remote writes are opt-in: set `FLAGSMITH_API_KEY` (an Admin API key) alongside the `ser.*` key and install the Flagsmith CLI v2. FuseRail discovers the project and client-side environment key from the environment document, then runs `flagsmith flag update … --no-input --yes`. Keys are passed through environment variables only. Without them, every write is skipped and the local fail-closed state still applies.
+- Remote writes change a shared environment. Anyone who can reach the API can trip the kill switch or approve a promotion, so keep a public deployment on a demo environment.
 - CLI query and CI helpers are in `skills/flagsmith-agent-canary/scripts/`. They require existing CLI authentication and do not prompt.
 
 ## Development and verification

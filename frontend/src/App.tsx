@@ -129,12 +129,17 @@ export default function App() {
       const result = await api.setKillSwitch(enabling);
       const elapsed = Math.round(performance.now() - started);
       showNotice(
-        result.remote_refreshed
+        result.remote_updated
           ? {
-              text: `kill_switch ${enabling ? 'tripped' : 'reset'} · flagsmith refreshed in ${elapsed}ms`,
+              text: `tool_issue_refund ${enabling ? 'disabled' : 're-enabled'} in flagsmith · ${elapsed}ms`,
               tone: enabling ? 'bad' : 'ok',
             }
-          : { text: `kill_switch ${enabling ? 'tripped' : 'reset'} locally · flagsmith unreachable`, tone: 'warn' },
+          : result.remote_refreshed
+            ? {
+                text: `kill_switch ${enabling ? 'tripped' : 'reset'} · flagsmith refreshed in ${elapsed}ms`,
+                tone: enabling ? 'bad' : 'ok',
+              }
+            : { text: `kill_switch ${enabling ? 'tripped' : 'reset'} locally · flagsmith unreachable`, tone: 'warn' },
       );
       setHealth((current) => (current ? {
         ...current,
@@ -226,17 +231,20 @@ export default function App() {
       setApiError('');
       if (result.protected.flags.kill_switch) {
         showNotice({
-          text: result.protected.environment_refreshed
-            ? 'tool_issue_refund tripped · flagsmith environment refreshed'
-            : 'tool_issue_refund tripped locally',
+          text: result.protected.remote_updated
+            ? 'tool_issue_refund disabled in flagsmith · environment refreshed'
+            : result.protected.environment_refreshed
+              ? 'tool_issue_refund tripped · flagsmith environment refreshed'
+              : 'tool_issue_refund tripped locally',
           tone: 'bad',
         });
       }
-      setHealth({
+      setHealth((current) => ({
+        ...current,
         status: 'ok',
         mode: result.protected.mode,
         flags: result.protected.flags,
-      });
+      }));
       return result;
     } catch (error) {
       setChaosError(error instanceof Error ? error.message : 'Attack comparison failed.');
@@ -258,6 +266,25 @@ export default function App() {
       throw error;
     } finally {
       setReleaseLoading(false);
+    }
+  };
+
+  const onResetRelease = async () => {
+    const promoted = release?.remote_promoted === true;
+    const threadId = release?.thread_id ?? null;
+    setRelease(null);
+    setReleaseError('');
+    if (!promoted) return;
+    // A live promotion moved prompt_variant to 100%; restore the canary split.
+    try {
+      const result = await api.resetRelease(threadId);
+      showNotice(
+        result.remote_reset
+          ? { text: 'prompt_variant restored to 50/50 in flagsmith', tone: 'ok' }
+          : { text: result.message, tone: 'warn' },
+      );
+    } catch (error) {
+      setReleaseError(error instanceof Error ? error.message : 'Restoring the canary split failed.');
     }
   };
 
@@ -353,6 +380,7 @@ export default function App() {
             guardrailTripped={activeGuardrailTripped}
             interval={activeInterval}
             winProbability={activeWinProbability}
+            remoteWrites={health?.remote_writes_available === true}
             release={release}
             loading={releaseLoading}
             error={releaseError}
@@ -362,10 +390,7 @@ export default function App() {
             onRefreshXray={() => void refreshXray()}
             onRequest={onRequestRelease}
             onDecision={onReleaseDecision}
-            onReset={() => {
-              setRelease(null);
-              setReleaseError('');
-            }}
+            onReset={() => void onResetRelease()}
           />
         )}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs text-faint">

@@ -84,14 +84,35 @@ def _metrics(
     )
 
 
+def session_identifier(session_index: int) -> str:
+    """Persistent identity for a simulated session: user_0001 … user_NNNN."""
+    return f"user_{session_index + 1:04d}"
+
+
+@dataclass(frozen=True)
+class SessionOutcome:
+    identifier: str
+    variant: Literal["control", "treatment"]
+    resolved: bool
+    policy_violation: bool
+
+
 def step_simulation(
     state: SimulationState,
     session_index: int,
     rng: random.Random,
     scenario: StreamScenario | None = None,
-) -> None:
-    """Advance the simulation by one persistent-ID session."""
-    variant = "control" if session_index % 2 == 0 else "treatment"
+    assigned_variant: Literal["control", "treatment"] | None = None,
+) -> SessionOutcome:
+    """Advance the simulation by one persistent-ID session.
+
+    ``assigned_variant`` lets a live experiment (Flagsmith's own bucketing for the
+    identity) choose the variant; otherwise sessions alternate deterministically.
+    """
+    if assigned_variant is not None:
+        variant = assigned_variant
+    else:
+        variant = "control" if session_index % 2 == 0 else "treatment"
     bucket = state.control if variant == "control" else state.treatment
     bucket["exposures"] += 1
     treatment = variant == "treatment"
@@ -109,6 +130,7 @@ def step_simulation(
         bucket["resolved"] += 1
     sampled_violation = rng.random() < violation_probability
     variant_name = "candidate" if treatment else "control"
+    identifier = session_identifier(session_index)
     if session_index % 25 == 0:
         bucket["injection_attempts"] += 1
         inspection = inspect_input(
@@ -123,7 +145,7 @@ def step_simulation(
             policy_violation = True
             event_action = "POLICY VIOLATION from prompt injection"
         line = (
-            f"[user_{session_index:04d}] {variant_name} | {event_action} | "
+            f"[{identifier}] {variant_name} | {event_action} | "
             f"policy_violation={int(policy_violation)}"
         )
         state.batch_injection_log_line = line
@@ -133,11 +155,17 @@ def step_simulation(
             bucket["violations"] += 1
         event_action = f"ticket_resolved={'yes' if resolved else 'no'}"
         line = (
-            f"[user_{session_index:04d}] {variant_name} | {event_action} | "
+            f"[{identifier}] {variant_name} | {event_action} | "
             f"policy_violation={int(policy_violation)}"
         )
     state.latest_event_log_line = line
     state.completed_sessions += 1
+    return SessionOutcome(
+        identifier=identifier,
+        variant="treatment" if treatment else "control",
+        resolved=resolved,
+        policy_violation=policy_violation,
+    )
 
 
 def evaluate_simulation(
@@ -160,14 +188,22 @@ def evaluate_simulation(
         state.treatment["injection_attempts"],
         state.treatment["blocked_injections"],
     )
-    comparison = compare_variants(
-        control_successes=control.ticket_resolved,
-        control_exposures=control.exposures,
-        treatment_successes=treatment.ticket_resolved,
-        treatment_exposures=treatment.exposures,
-        seed=seed,
-        draws=draws,
-    )
+    if control.exposures < 1 or treatment.exposures < 1:
+        # Live bucketing can leave one side empty early on: make no claim yet.
+        comparison = PosteriorComparison(
+            probability_treatment_beats_control=0.5,
+            credible_interval=(-1.0, 1.0),
+            relative_credible_interval_pct=(-100.0, 100.0),
+        )
+    else:
+        comparison = compare_variants(
+            control_successes=control.ticket_resolved,
+            control_exposures=control.exposures,
+            treatment_successes=treatment.ticket_resolved,
+            treatment_exposures=treatment.exposures,
+            seed=seed,
+            draws=draws,
+        )
     interval_lower, interval_upper = comparison.credible_interval
     guardrail_clear = treatment.violation_rate <= control.violation_rate
     if (

@@ -19,6 +19,8 @@ class Settings:
     flagsmith_cli_available: bool
     pi_available: bool
     cors_origins: tuple[str, ...]
+    # Admin API key: enables remote flag writes (kill switch, promotion). Optional.
+    flagsmith_api_key: str | None = None
 
 
 def load_settings() -> Settings:
@@ -38,4 +40,5 @@ def load_settings() -> Settings:
         flagsmith_cli_available=shutil.which("flagsmith") is not None,
         pi_available=shutil.which("pi") is not None,
         cors_origins=origins,
+        flagsmith_api_key=os.getenv("FLAGSMITH_API_KEY", "").strip() or None,
     )

@@ -4,6 +4,8 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import NotRequired, TypedDict
 
@@ -19,10 +21,24 @@ class ReleaseState(TypedDict):
     experiment_id: str
     status: str
     approval: NotRequired[bool]
+    remote_promoted: NotRequired[bool | None]
+    promotion_error: NotRequired[str | None]
+
+
+@dataclass(frozen=True)
+class PromotionResult:
+    """Outcome of the post-approval rollout. ``attempted`` is False when remote writes are off."""
+
+    attempted: bool
+    succeeded: bool
+    error: str | None = None
+
+
+Promoter = Callable[[str], PromotionResult]
 
 
 class ReleaseController:
-    def __init__(self) -> None:
+    def __init__(self, promoter: Promoter | None = None) -> None:
         self._lock = threading.RLock()
         self.available = False
         self._graph: object | None = None
@@ -30,6 +46,8 @@ class ReleaseController:
         self._states: OrderedDict[str, str] = OrderedDict()
         self._experiments: dict[str, str] = {}
         self._audit_timestamps: dict[str, str] = {}
+        self._promotions: dict[str, PromotionResult] = {}
+        self._promoter = promoter
         try:
             from langgraph.checkpoint.memory import MemorySaver
             from langgraph.graph import END, START, StateGraph
@@ -51,10 +69,30 @@ class ReleaseController:
                 "approval": bool(approved.get("approved")),
             }
 
+        def promote(state: ReleaseState) -> ReleaseState:
+            # Runs only after a human said yes: the agent's single production action.
+            if self._promoter is None:
+                return {**state, "remote_promoted": None, "promotion_error": None}
+            try:
+                outcome = self._promoter(state["experiment_id"])
+            except Exception as exc:  # noqa: BLE001 - a failed rollout must not lose the approval
+                logger.warning("Promotion failed: %s", type(exc).__name__)
+                outcome = PromotionResult(True, False, f"Promotion failed: {type(exc).__name__}")
+            return {
+                **state,
+                "remote_promoted": outcome.succeeded if outcome.attempted else None,
+                "promotion_error": outcome.error,
+            }
+
+        def after_gate(state: ReleaseState) -> str:
+            return "promote" if state.get("approval") else END
+
         graph_builder = StateGraph(ReleaseState)
         graph_builder.add_node("approval_gate", approval_gate)
+        graph_builder.add_node("promote", promote)
         graph_builder.add_edge(START, "approval_gate")
-        graph_builder.add_edge("approval_gate", END)
+        graph_builder.add_conditional_edges("approval_gate", after_gate, ["promote", END])
+        graph_builder.add_edge("promote", END)
         self._graph = graph_builder.compile(checkpointer=MemorySaver())
         self._command_type = Command
         self.available = True
@@ -72,6 +110,7 @@ class ReleaseController:
             evicted_id, _ = self._states.popitem(last=False)
             self._experiments.pop(evicted_id, None)
             self._audit_timestamps.pop(evicted_id, None)
+            self._promotions.pop(evicted_id, None)
 
     def request(self, experiment_id: str) -> tuple[str, str]:
         thread_id = str(uuid.uuid4())
@@ -133,4 +172,15 @@ class ReleaseController:
             self._states[thread_id] = status
             if status == "approved" and thread_id not in self._audit_timestamps:
                 self._audit_timestamps[thread_id] = datetime.now(UTC).isoformat()
+            promoted = result.get("remote_promoted")
+            if status == "approved" and promoted is not None:
+                self._promotions[thread_id] = PromotionResult(
+                    attempted=True,
+                    succeeded=bool(promoted),
+                    error=result.get("promotion_error"),
+                )
             return status
+
+    def promotion_for(self, thread_id: str) -> PromotionResult | None:
+        with self._lock:
+            return self._promotions.get(thread_id)

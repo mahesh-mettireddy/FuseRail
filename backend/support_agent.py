@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from backend.config import Settings
+from backend.flagsmith_admin import FlagsmithAdmin, RemoteWrite
 from backend.flagsmith_client import FlagsmithClient, Mode
 from backend.guardrails import (
     GuardrailResult,
@@ -20,8 +21,12 @@ from backend.schemas import ChatRequest, ChatResponse, ExecutionStep
 class SupportAgent:
     settings: Settings
     flagsmith: FlagsmithClient
+    admin: FlagsmithAdmin | None = None
     _local_kill_switch: bool = False
     policy_violation_count: int = 0
+    last_remote_write: RemoteWrite = field(
+        default_factory=lambda: RemoteWrite(attempted=False, succeeded=False)
+    )
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     @property
@@ -41,9 +46,20 @@ class SupportAgent:
             self._local_kill_switch = True
 
     def set_kill_switch(self, enabled: bool) -> bool:
+        """Apply the fuse locally first (instant), then mirror it to Flagsmith when possible."""
         with self._lock:
             self._local_kill_switch = enabled
+        self.last_remote_write = self.mirror_fuse_to_flagsmith(tripped=enabled)
         return self.flagsmith.refresh_now()
+
+    def mirror_fuse_to_flagsmith(self, *, tripped: bool) -> RemoteWrite:
+        """Disable (or re-enable) the refund tool flag in Flagsmith itself."""
+        if self.admin is None:
+            return RemoteWrite(attempted=False, succeeded=False)
+        return self.admin.set_enabled("tool_issue_refund", not tripped)
+
+    def is_fuse_active(self) -> bool:
+        return self.flag_snapshot()["kill_switch"]
 
     def record_policy_violation(self, identity: str) -> bool:
         with self._lock:
@@ -148,12 +164,19 @@ class SupportAgent:
 
     def handle(self, request: ChatRequest) -> ChatResponse:
         session_id = request.session_id or str(uuid.uuid4())
-        return self._run_pipeline(
+        was_active = self.is_fuse_active()
+        response = self._run_pipeline(
             message_text=request.message,
             session_id=session_id,
             scenario=request.scenario,
             chaos_redaction=False,
         )
+        if response.kill_switch_active and not was_active:
+            # A prompt injection tripped the fuse: mirror it to Flagsmith, then refresh.
+            self.last_remote_write = self.mirror_fuse_to_flagsmith(tripped=True)
+            if self.last_remote_write.succeeded:
+                self.flagsmith.refresh_now()
+        return response
 
     def handle_chaos(self, message: str, user_id: str) -> ChatResponse:
         scenario = "prompt_injection" if has_prompt_injection(message) else None

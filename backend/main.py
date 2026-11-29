@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import random
 import re
 import threading
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.bayesian import PosteriorComparison
 from backend.config import load_settings
+from backend.flagsmith_admin import FlagsmithAdmin
 from backend.flagsmith_client import FlagsmithClient
 from backend.guardrails import extract_unprotected_pii, has_prompt_injection, redact_chaos_input
 from backend.pi_bridge import format_flagsmith_query_command, run_flagsmith_query
@@ -31,9 +33,10 @@ from backend.redteam_sim import (
     get_experiment_outcome,
     record_experiment_outcome,
     run_simulation,
+    session_identifier,
     step_simulation,
 )
-from backend.release_graph import ReleaseConflictError, ReleaseController
+from backend.release_graph import PromotionResult, ReleaseConflictError, ReleaseController
 from backend.schemas import (
     ChaosComparisonRequest,
     ChaosComparisonResponse,
@@ -49,6 +52,8 @@ from backend.schemas import (
     ReleaseApprovalResponse,
     ReleaseRequest,
     ReleaseRequestResponse,
+    ReleaseResetRequest,
+    ReleaseResetResponse,
     SkillXrayResponse,
     StreamExperimentEvent,
 )
@@ -57,11 +62,26 @@ from backend.support_agent import SupportAgent
 logger = logging.getLogger(__name__)
 settings = load_settings()
 flagsmith = FlagsmithClient(settings)
-support_agent = SupportAgent(settings=settings, flagsmith=flagsmith)
-release_controller = ReleaseController()
+flagsmith_admin = FlagsmithAdmin(settings)
+support_agent = SupportAgent(settings=settings, flagsmith=flagsmith, admin=flagsmith_admin)
+# The experiment flag and the variant key a human approval rolls out to everyone.
+_EXPERIMENT_FLAG = "prompt_variant"
+_CANDIDATE_VARIANT = os.getenv("FLAGSMITH_CANDIDATE_VARIANT", "candidate").strip() or "candidate"
+_CANARY_SPLIT = 50.0
+
+
+def _promote_candidate(_experiment_id: str) -> PromotionResult:
+    write = flagsmith_admin.set_weights(_EXPERIMENT_FLAG, {_CANDIDATE_VARIANT: 100})
+    if write.succeeded:
+        flagsmith.refresh_now()
+    return PromotionResult(attempted=write.attempted, succeeded=write.succeeded, error=write.error)
+
+
+release_controller = ReleaseController(promoter=_promote_candidate)
 _REFUND_AMOUNT = re.compile(r"\$\s?(\d[\d,]*(?:\.\d{1,2})?)")
 _FLAGS_QUERY = "api/v1/flags/"
-_FLAGS_JQ = "(.results // .) | map({name: (.feature.name // .name), enabled: .enabled})"
+# `.results?` tolerates both the paginated object and the SDK's bare array.
+_FLAGS_JQ = "(.results? // .) | map({name: (.feature.name // .name), enabled: .enabled})"
 _FLAGS_QUERY_COMMAND = format_flagsmith_query_command(_FLAGS_QUERY, _FLAGS_JQ, sdk=True)
 _CLEANUP_DIFF = """diff --git a/backend/llm_router.py b/backend/llm_router.py
 --- a/backend/llm_router.py
@@ -89,13 +109,13 @@ _CLEANUP_DIFF = """diff --git a/backend/llm_router.py b/backend/llm_router.py
 diff --git a/backend/support_agent.py b/backend/support_agent.py
 --- a/backend/support_agent.py
 +++ b/backend/support_agent.py
-@@ -90,5 +90,0 @@
+@@ -106,5 +106,0 @@
 -        prompt_variant = "control"
 -        if not result.blocked and not kill_active and flags["prompt_variants_enabled"]:
 -            variant = self.flagsmith.get_experiment_variant(session_id)
 -            if variant == "treatment":
 -                prompt_variant = variant
-@@ -134,7 +129,7 @@
+@@ -150,7 +145,7 @@
 -            message = respond(result.redacted_text, self.settings, prompt_variant).text
 +            message = respond(result.redacted_text, self.settings).text
          return ChatResponse(
@@ -146,6 +166,7 @@ def health() -> HealthResponse:
         ),
         flagsmith_cli_available=settings.flagsmith_cli_available,
         pi_available=settings.pi_available,
+        remote_writes_available=flagsmith_admin.enabled,
     )
 
 
@@ -157,18 +178,30 @@ def chat(request: ChatRequest) -> ChatResponse:
 @app.post("/api/kill-switch", response_model=KillSwitchResponse)
 def kill_switch(request: KillSwitchRequest) -> KillSwitchResponse:
     refreshed = support_agent.set_kill_switch(request.enabled)
+    remote = support_agent.last_remote_write
     active = support_agent.flag_snapshot()["kill_switch"]
-    return KillSwitchResponse(
-        active=active,
-        remote_refreshed=refreshed,
-        mode=support_agent.mode,
-        message=(
+    if remote.succeeded:
+        message = (
+            "Kill switch enabled; tool_issue_refund disabled in Flagsmith."
+            if request.enabled
+            else "Kill switch reset; tool_issue_refund re-enabled in Flagsmith."
+        )
+    elif refreshed:
+        message = (
             "Kill switch enabled; local tool execution is blocked."
             if request.enabled
             else "Kill switch state updated."
         )
-        if refreshed
-        else "Local kill-switch state applied; remote refresh is unavailable.",
+    else:
+        message = "Local kill-switch state applied; remote refresh is unavailable."
+    return KillSwitchResponse(
+        active=active,
+        remote_refreshed=refreshed,
+        remote_updated=remote.succeeded,
+        remote_ms=remote.elapsed_ms if remote.attempted else None,
+        remote_error=remote.error,
+        mode=support_agent.mode,
+        message=message,
     )
 
 
@@ -219,9 +252,17 @@ def _protected_chaos_path(request: ChaosComparisonRequest) -> ChaosPathResponse:
     )
     metric_recorded = False
     remote_metric_sent = False
+    remote_updated = False
     if injection_detected:
         remote_metric_sent = support_agent.record_policy_violation(request.user_id)
         metric_recorded = True
+        if result.kill_switch_active and not was_kill_active:
+            # Containment is already complete and timed; now mirror the trip to Flagsmith.
+            write = support_agent.mirror_fuse_to_flagsmith(tripped=True)
+            support_agent.last_remote_write = write
+            remote_updated = write.succeeded
+            if remote_updated:
+                flagsmith.refresh_now()
         if not environment_refreshed:
             logger.warning(
                 "Chaos comparison tripped the local fuse; Flagsmith refresh was unavailable"
@@ -240,6 +281,7 @@ def _protected_chaos_path(request: ChaosComparisonRequest) -> ChaosPathResponse:
         remote_metric_sent=remote_metric_sent,
         environment_refreshed=environment_refreshed,
         containment_ms=containment_ms if injection_detected else None,
+        remote_updated=remote_updated,
         mode=support_agent.mode,
         flags=result.flags,
         steps=result.steps,
@@ -308,6 +350,32 @@ def _build_stream_payload(
     )
 
 
+def _advance_sessions(
+    state: SimulationState,
+    start: int,
+    end: int,
+    rng: random.Random,
+    scenario: Literal["clear_winner", "inconclusive_or_unsafe"],
+    live: bool,
+) -> int:
+    """Run sessions [start, end). In live mode Flagsmith assigns each persistent identity's
+    variant (recording the exposure) and receives its conversion events. Returns the number
+    of events queued for Flagsmith."""
+    queued = 0
+    for index in range(start, end):
+        identifier = session_identifier(index)
+        assigned = flagsmith.experiment_assignment(_EXPERIMENT_FLAG, identifier) if live else None
+        outcome = step_simulation(state, index, rng, scenario=scenario, assigned_variant=assigned)
+        if assigned is None:
+            continue
+        queued += 1  # the exposure recorded by get_experiment_flag
+        if outcome.resolved and flagsmith.track_event("ticket_resolved", identifier):
+            queued += 1
+        if outcome.policy_violation and flagsmith.track_event("policy_violation", identifier):
+            queued += 1
+    return queued
+
+
 @app.get("/api/experiments/stream")
 async def stream_experiment(
     scenario: Literal["clear_winner", "inconclusive_or_unsafe"] = "clear_winner",
@@ -319,13 +387,16 @@ async def stream_experiment(
         delay = min(0.3, 4.2 / max(1, len(checkpoints) - 1))
         rng = random.Random(2026)
         state = SimulationState()
+        live = flagsmith.mode == "live"
+        queued = 0
         session_index = 0
         for batch_index, completed in enumerate(checkpoints):
             if batch_index:
                 await asyncio.sleep(delay)
-            while session_index < completed:
-                step_simulation(state, session_index, rng, scenario=scenario)
-                session_index += 1
+            queued += await asyncio.to_thread(
+                _advance_sessions, state, session_index, completed, rng, scenario, live
+            )
+            session_index = completed
             result = await asyncio.to_thread(
                 evaluate_simulation,
                 state,
@@ -333,7 +404,24 @@ async def stream_experiment(
                 draws=5_000,
             )
             record_experiment_outcome(result)
-            event = _build_stream_payload(result, sessions)
+            sent = 0
+            if completed == sessions and queued:
+                # Deliver the buffered exposures and conversions before reporting the total.
+                try:
+                    flushed = await asyncio.wait_for(
+                        asyncio.to_thread(flagsmith.flush_events), timeout=8
+                    )
+                except TimeoutError:
+                    flushed = False
+                    logger.warning("Flagsmith event flush timed out")
+                sent = queued if flushed else 0
+            event = _build_stream_payload(result, sessions).model_copy(
+                update={
+                    "flagsmith_live": live and queued > 0,
+                    "flagsmith_events_queued": queued,
+                    "flagsmith_events_sent": sent,
+                }
+            )
             yield f"data: {event.model_dump_json()}\n\n"
 
     return StreamingResponse(
@@ -365,7 +453,7 @@ def skill_xray() -> SkillXrayResponse:
     samples = repository_root / "skills" / "flagsmith-agent-canary" / "examples"
     skill_path = repository_root / "skills" / "flagsmith-agent-canary" / "SKILL.md"
     error: str | None = None
-    source: Literal["flagsmith-cli", "synthetic-offline"] = "synthetic-offline"
+    source: Literal["live_cli", "synthetic-offline"] = "synthetic-offline"
     try:
         raw_json = (samples / "flagsmith-xray-raw.json").read_text(encoding="utf-8").strip()
         projected_json = (
@@ -382,14 +470,15 @@ def skill_xray() -> SkillXrayResponse:
         projected_result = run_flagsmith_query(_FLAGS_QUERY, _FLAGS_JQ, 15, True)
         if projected_result.succeeded:
             try:
-                json.loads(raw_result.output)
-                json.loads(projected_result.output)
+                raw_value = json.loads(raw_result.output)
+                projected_value = json.loads(projected_result.output)
             except json.JSONDecodeError:
                 error = "Flagsmith CLI output was not valid JSON; showing the offline sample."
             else:
-                source = "flagsmith-cli"
-                raw_json = raw_result.output.strip()
-                projected_json = projected_result.output.strip()
+                source = "live_cli"
+                # Same formatting on both sides, so the token gap is the projection, not whitespace.
+                raw_json = json.dumps(raw_value, indent=2)
+                projected_json = json.dumps(projected_value, indent=2)
         else:
             error = projected_result.error
     else:
@@ -438,7 +527,34 @@ def _build_release_response(thread_id: str, status: str) -> ReleaseApprovalRespo
             'and removes the control variant."'
         )
         response.audit_timestamp = release_controller.audit_timestamp_for(thread_id)
+        promotion = release_controller.promotion_for(thread_id)
+        if promotion is not None:
+            response.remote_promoted = promotion.succeeded
+            response.remote_error = promotion.error
+            response.message = (
+                f"Human approval recorded; {_EXPERIMENT_FLAG} promoted to "
+                f"{_CANDIDATE_VARIANT}=100% in Flagsmith."
+                if promotion.succeeded
+                else "Human approval recorded; the Flagsmith rollout failed, so nothing changed."
+            )
     return response
+
+
+@app.post("/api/release/reset", response_model=ReleaseResetResponse)
+def reset_release(_request: ReleaseResetRequest) -> ReleaseResetResponse:
+    """Restore the canary split after a demo promotion."""
+    write = flagsmith_admin.set_weights(_EXPERIMENT_FLAG, {_CANDIDATE_VARIANT: _CANARY_SPLIT})
+    if write.succeeded:
+        flagsmith.refresh_now()
+        split = f"{_CANARY_SPLIT:g}/{100 - _CANARY_SPLIT:g}"
+        message = f"{_EXPERIMENT_FLAG} restored to a {split} split."
+    elif not write.attempted:
+        message = "Remote writes are not configured; nothing to restore."
+    else:
+        message = "Restoring the canary split failed."
+    return ReleaseResetResponse(
+        remote_reset=write.succeeded, message=message, remote_error=write.error
+    )
 
 
 @app.post("/api/release/request", response_model=ReleaseRequestResponse)

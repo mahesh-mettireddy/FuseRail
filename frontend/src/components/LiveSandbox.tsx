@@ -170,6 +170,9 @@ function ComparisonColumn({
                 : '→ policy_violation recorded locally (Flagsmith offline)'
               : '→ no policy_violation required'}
           </li>
+          {path.remote_updated && (
+            <li className="text-red-400">→ tool_issue_refund disabled in Flagsmith (flagsmith flag update)</li>
+          )}
           {path.environment_refreshed && <li>→ kill_switch tripped · flagsmith update_environment()</li>}
         </ul>
       )}

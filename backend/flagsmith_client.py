@@ -34,6 +34,26 @@ class FlagsmithSDK(Protocol):
 
     def update_environment(self) -> None: ...
 
+    def flush_events(self) -> None: ...
+
+
+_TREATMENT_KEYS = frozenset({"treatment", "candidate"})
+
+
+def _variant_key(flag: object) -> str | None:
+    """SDK 6.7+ exposes the variant as its key string; older shapes wrap it in an object."""
+    variant = getattr(flag, "variant", None)
+    if isinstance(variant, str):
+        return variant
+    key = getattr(variant, "key", None)
+    return key if isinstance(key, str) else None
+
+
+def _normalise_variant(key: str | None) -> str | None:
+    if key is None:
+        return None
+    return "treatment" if key in _TREATMENT_KEYS else "control"
+
 
 def _false_default(_feature_name: str) -> object:
     try:
@@ -151,13 +171,39 @@ class FlagsmithClient:
         return self._call_sdk(_refresh, "Flagsmith environment refresh failed", False)
 
     def get_experiment_variant(self, identifier: str) -> str | None:
+        """Prompt variant for a persistent identity: "treatment", "control", or None."""
+
         def _variant(client: FlagsmithSDK) -> str | None:
             flag = client.get_experiment_flag("prompt_variant", identifier)
-            variant = getattr(flag, "variant", None)
-            key = getattr(variant, "key", None)
-            return key if isinstance(key, str) else None
+            return _normalise_variant(_variant_key(flag))
 
         return self._call_sdk(_variant, "Flagsmith experiment evaluation failed", None)
+
+    def experiment_assignment(self, feature_name: str, identifier: str) -> str | None:
+        """Evaluate an experiment flag and return the normalised variant only when the SDK
+        recorded an exposure (flag on, identity enrolled, variant assigned)."""
+
+        def _assign(client: FlagsmithSDK) -> str | None:
+            flag = client.get_experiment_flag(feature_name, identifier)
+            experiment = getattr(flag, "experiment", None)
+            enrolled = getattr(experiment, "in_experiment", False)
+            if not getattr(flag, "enabled", False) or not enrolled:
+                return None
+            return _normalise_variant(_variant_key(flag))
+
+        return self._call_sdk(_assign, "Flagsmith experiment evaluation failed", None)
+
+    def flush_events(self) -> bool:
+        client = self._get_client()
+        flush = getattr(client, "flush_events", None) if client is not None else None
+        if not callable(flush):
+            return False
+
+        def _flush(_sdk: FlagsmithSDK) -> bool:
+            flush()
+            return True
+
+        return self._call_sdk(_flush, "Flagsmith event flush failed", False)
 
     def track_event(self, event: str, identifier: str) -> bool:
         client = self._get_client()

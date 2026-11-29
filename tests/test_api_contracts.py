@@ -255,7 +255,10 @@ def test_skill_xray_live_cli_and_invalid_json_fallback(monkeypatch) -> None:
     monkeypatch.setattr("backend.main.run_flagsmith_query", fake_live)
     live = client.get("/api/skill/xray")
     assert live.status_code == 200
-    assert live.json()["source"] == "flagsmith-cli"
+    assert live.json()["source"] == "live_cli"
+    # Both panes are re-serialised identically, so the token gap reflects the projection.
+    assert live.json()["raw_json"].startswith("[\n  {")
+    assert live.json()["projected_json"] == '[\n  {\n    "name": "a",\n    "enabled": false\n  }\n]'
 
     monkeypatch.setattr(
         "backend.main.run_flagsmith_query",
@@ -380,10 +383,19 @@ def test_cleanup_diff_matches_current_source_lines() -> None:
 
     assert llm_lines[9] == "_PROMPT_VARIANTS = {"
     assert llm_lines[79].startswith("def respond(")
-    assert agent_lines[89].strip() == 'prompt_variant = "control"'
-    assert "respond(result.redacted_text, self.settings, prompt_variant)" in agent_lines[133]
-    assert "@@ -90,5 +90,0 @@" in _CLEANUP_DIFF
-    assert "@@ -134,7 +129,7 @@" in _CLEANUP_DIFF
+    variant_line = next(
+        number
+        for number, line in enumerate(agent_lines, start=1)
+        if line.strip() == 'prompt_variant = "control"'
+    )
+    respond_line = next(
+        number
+        for number, line in enumerate(agent_lines, start=1)
+        if "respond(result.redacted_text, self.settings, prompt_variant)" in line
+    )
+    # The diff's hunk headers must point at the real source lines it removes.
+    assert f"@@ -{variant_line},5 +{variant_line},0 @@" in _CLEANUP_DIFF
+    assert f"@@ -{respond_line},7 +{respond_line - 5},7 @@" in _CLEANUP_DIFF
 
 
 def test_health_reports_provider_and_binary_availability() -> None:

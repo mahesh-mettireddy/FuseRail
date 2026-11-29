@@ -22,6 +22,7 @@ class HealthResponse(StrictModel):
     llm_provider: Literal["gemini", "groq", "deterministic"] = "deterministic"
     flagsmith_cli_available: bool = False
     pi_available: bool = False
+    remote_writes_available: bool = False
 
 
 class ChatRequest(StrictModel):
@@ -70,6 +71,9 @@ class KillSwitchRequest(StrictModel):
 class KillSwitchResponse(StrictModel):
     active: bool
     remote_refreshed: bool
+    remote_updated: bool = False
+    remote_ms: float | None = Field(default=None, ge=0)
+    remote_error: str | None = None
     mode: Literal["live", "fail_closed_offline"]
     message: str
 
@@ -110,6 +114,7 @@ class ChaosPathResponse(StrictModel):
     remote_metric_sent: bool
     environment_refreshed: bool
     containment_ms: float | None = Field(default=None, ge=0)
+    remote_updated: bool = False
     mode: Literal["live", "fail_closed_offline"]
     flags: dict[str, bool]
     steps: list[ExecutionStep]
@@ -165,10 +170,13 @@ class StreamExperimentEvent(StrictModel):
     crosses_zero: bool
     guardrail_tripped: bool
     decision: Literal["promote", "continue", "reject"]
+    flagsmith_live: bool = False
+    flagsmith_events_queued: int = Field(default=0, ge=0)
+    flagsmith_events_sent: int = Field(default=0, ge=0)
 
 
 class SkillXrayResponse(StrictModel):
-    source: Literal["flagsmith-cli", "synthetic-offline"]
+    source: Literal["live_cli", "synthetic-offline"]
     raw_json: str
     raw_tokens: int = Field(ge=0)
     query_command: str
@@ -214,3 +222,15 @@ class ReleaseApprovalResponse(ReleaseStatusResponse):
     cleanup_diff: str | None = None
     pr_command: str | None = None
     audit_timestamp: str | None = None
+    remote_promoted: bool | None = None
+    remote_error: str | None = None
+
+
+class ReleaseResetRequest(StrictModel):
+    thread_id: str | None = Field(default=None, max_length=128)
+
+
+class ReleaseResetResponse(StrictModel):
+    remote_reset: bool
+    message: str
+    remote_error: str | None = None

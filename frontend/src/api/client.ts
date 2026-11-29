@@ -6,6 +6,8 @@ export interface HealthResponse {
   status: 'ok';
   mode: Mode;
   flags: Flags;
+  /** Server can write to Flagsmith (kill switch, promotion). */
+  remote_writes_available?: boolean;
 }
 
 export interface ChatRequest {
@@ -68,9 +70,27 @@ export interface ChaosPathResponse {
   remote_metric_sent: boolean;
   environment_refreshed: boolean;
   containment_ms: number | null;
+  /** True when the trip was also written to Flagsmith (tool_issue_refund disabled). */
+  remote_updated: boolean;
   mode: Mode;
   flags: Flags;
   steps: ExecutionStep[];
+}
+
+export interface KillSwitchResponse {
+  active: boolean;
+  remote_refreshed: boolean;
+  remote_updated: boolean;
+  remote_ms: number | null;
+  remote_error: string | null;
+  mode: Mode;
+  message: string;
+}
+
+export interface ReleaseResetResponse {
+  remote_reset: boolean;
+  message: string;
+  remote_error: string | null;
 }
 
 export interface ChaosComparisonResponse {
@@ -92,10 +112,15 @@ export interface StreamExperimentEvent {
   crosses_zero: boolean;
   guardrail_tripped: boolean;
   decision: 'promote' | 'continue' | 'reject';
+  /** Live mode: Flagsmith assigned variants and received exposure/conversion events. */
+  flagsmith_live: boolean;
+  flagsmith_events_queued: number;
+  /** Events flushed to the Flagsmith events API; set on the final payload only. */
+  flagsmith_events_sent: number;
 }
 
 export interface SkillXrayResponse {
-  source: 'flagsmith-cli' | 'synthetic-offline';
+  source: 'live_cli' | 'synthetic-offline';
   raw_json: string;
   raw_tokens: number;
   query_command: string;
@@ -113,6 +138,9 @@ export interface ReleaseResponse {
   cleanup_diff?: string;
   pr_command?: string;
   audit_timestamp?: string;
+  /** Present after approval when remote writes are configured. */
+  remote_promoted?: boolean;
+  remote_error?: string;
 }
 
 type Parser<T> = (value: unknown) => T;
@@ -142,6 +170,21 @@ function requireNumber(value: unknown, label: string): number {
   return value;
 }
 
+function optionalBoolean(value: unknown, label: string): boolean {
+  return value === undefined ? false : requireBoolean(value, label);
+}
+
+function optionalCount(value: unknown, label: string): number {
+  if (value === undefined) return 0;
+  const count = requireNumber(value, label);
+  if (count < 0) throw new Error(`Invalid ${label} in API response`);
+  return count;
+}
+
+function optionalString(value: unknown, label: string): string | null {
+  return value === undefined || value === null ? null : requireString(value, label);
+}
+
 function parseFlags(value: unknown): Flags {
   const record = requireObject(value, 'flags');
   const flags: Flags = {};
@@ -161,7 +204,12 @@ function parseMode(value: unknown): Mode {
 function parseHealth(value: unknown): HealthResponse {
   const record = requireObject(value, 'health');
   if (record.status !== 'ok') throw new Error('Invalid health status');
-  return { status: 'ok', mode: parseMode(record.mode), flags: parseFlags(record.flags) };
+  return {
+    status: 'ok',
+    mode: parseMode(record.mode),
+    flags: parseFlags(record.flags),
+    remote_writes_available: optionalBoolean(record.remote_writes_available, 'remote_writes_available'),
+  };
 }
 
 function parseChat(value: unknown): ChatResponse {
@@ -257,6 +305,7 @@ function parseChaosPath(value: unknown): ChaosPathResponse {
       'environment_refreshed',
     ),
     containment_ms: containment,
+    remote_updated: optionalBoolean(record.remote_updated, 'remote_updated'),
     mode: parseMode(record.mode),
     flags: parseFlags(record.flags),
     steps: parseExecutionSteps(record.steps),
@@ -323,12 +372,43 @@ function parseRelease(value: unknown): ReleaseResponse {
     ...(record.audit_timestamp === undefined
       ? {}
       : { audit_timestamp: requireString(record.audit_timestamp, 'audit_timestamp') }),
+    ...(record.remote_promoted === undefined || record.remote_promoted === null
+      ? {}
+      : { remote_promoted: requireBoolean(record.remote_promoted, 'remote_promoted') }),
+    ...(record.remote_error === undefined || record.remote_error === null
+      ? {}
+      : { remote_error: requireString(record.remote_error, 'remote_error') }),
+  };
+}
+
+function parseKillSwitch(value: unknown): KillSwitchResponse {
+  const record = requireObject(value, 'kill switch');
+  const remoteMs = record.remote_ms === undefined || record.remote_ms === null
+    ? null
+    : requireNumber(record.remote_ms, 'remote_ms');
+  return {
+    active: requireBoolean(record.active, 'active'),
+    remote_refreshed: requireBoolean(record.remote_refreshed, 'remote_refreshed'),
+    remote_updated: optionalBoolean(record.remote_updated, 'remote_updated'),
+    remote_ms: remoteMs,
+    remote_error: optionalString(record.remote_error, 'remote_error'),
+    mode: parseMode(record.mode),
+    message: requireString(record.message, 'message'),
+  };
+}
+
+function parseReleaseReset(value: unknown): ReleaseResetResponse {
+  const record = requireObject(value, 'release reset');
+  return {
+    remote_reset: requireBoolean(record.remote_reset, 'remote_reset'),
+    message: requireString(record.message, 'message'),
+    remote_error: optionalString(record.remote_error, 'remote_error'),
   };
 }
 
 function parseSkillXray(value: unknown): SkillXrayResponse {
   const record = requireObject(value, 'skill x-ray');
-  if (record.source !== 'flagsmith-cli' && record.source !== 'synthetic-offline') {
+  if (record.source !== 'live_cli' && record.source !== 'synthetic-offline') {
     throw new Error('Invalid skill x-ray source');
   }
   return {
@@ -366,6 +446,9 @@ export function parseStreamEvent(value: unknown): StreamExperimentEvent {
     crosses_zero: requireBoolean(record.crosses_zero, 'crosses_zero'),
     guardrail_tripped: requireBoolean(record.guardrail_tripped, 'guardrail_tripped'),
     decision,
+    flagsmith_live: optionalBoolean(record.flagsmith_live, 'flagsmith_live'),
+    flagsmith_events_queued: optionalCount(record.flagsmith_events_queued, 'flagsmith_events_queued'),
+    flagsmith_events_sent: optionalCount(record.flagsmith_events_sent, 'flagsmith_events_sent'),
   };
 }
 
@@ -414,16 +497,7 @@ export function streamExperimentUrl(
 export const api = {
   health: () => request('/api/health', parseHealth),
   chat: (body: ChatRequest) => request('/api/chat', parseChat, post(body)),
-  setKillSwitch: (enabled: boolean) =>
-    request('/api/kill-switch', (value) => {
-      const record = requireObject(value, 'kill switch');
-      return {
-        active: requireBoolean(record.active, 'active'),
-        remote_refreshed: requireBoolean(record.remote_refreshed, 'remote_refreshed'),
-        mode: parseMode(record.mode),
-        message: requireString(record.message, 'message'),
-      };
-    }, post({ enabled })),
+  setKillSwitch: (enabled: boolean) => request('/api/kill-switch', parseKillSwitch, post({ enabled })),
   runExperiment: (sessions: number, seed?: number) =>
     request('/api/experiments/run', parseExperiment, post({ sessions, seed })),
   compareChaos: () => request('/api/chaos/compare', parseChaosComparison, post({})),
@@ -432,4 +506,6 @@ export const api = {
     request('/api/release/request', parseRelease, post({ experiment_id: experimentId })),
   decideRelease: (threadId: string, approved: boolean) =>
     request('/api/release/approve', parseRelease, post({ thread_id: threadId, approved })),
+  resetRelease: (threadId: string | null) =>
+    request('/api/release/reset', parseReleaseReset, post({ thread_id: threadId })),
 };

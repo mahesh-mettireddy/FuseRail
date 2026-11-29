@@ -10,6 +10,8 @@ interface ReleaseGateProps {
   guardrailTripped: boolean;
   interval: { low: number; high: number; unit: 'relative' | 'pp' } | null;
   winProbability: number | null;
+  /** Server can write to Flagsmith (Admin API key + CLI configured). */
+  remoteWrites: boolean;
   release: ReleaseResponse | null;
   loading: boolean;
   error: string;
@@ -137,6 +139,7 @@ export default function ReleaseGate({
   guardrailTripped,
   interval,
   winProbability,
+  remoteWrites,
   release,
   loading,
   error,
@@ -204,7 +207,11 @@ export default function ReleaseGate({
     : release.status === 'approval_required'
       ? { title: 'Awaiting Human Approval', tone: 'warn' }
       : release.status === 'approved'
-        ? { title: 'Approved', tone: 'ok' }
+        ? release.remote_promoted === true
+          ? { title: 'Approved & promoted in Flagsmith', tone: 'ok' }
+          : release.remote_promoted === false
+            ? { title: 'Approved · Flagsmith rollout failed', tone: 'warn' }
+            : { title: 'Approved', tone: 'ok' }
         : release.status === 'rejected'
           ? { title: 'Rejected', tone: 'bad' }
           : { title: release.status === 'unavailable' ? 'Gate unavailable' : 'Request not found', tone: 'bad' };
@@ -248,7 +255,13 @@ export default function ReleaseGate({
     },
     {
       label: 'Human decision',
-      detail: release?.status === 'approved' ? 'approved' : release?.status === 'rejected' ? 'rejected' : 'pending',
+      detail: release?.status === 'approved'
+        ? release.remote_promoted === true
+          ? 'approved · promoted'
+          : 'approved'
+        : release?.status === 'rejected'
+          ? 'rejected'
+          : 'pending',
       tone: release?.status === 'approved' ? 'ok' : release?.status === 'rejected' ? 'bad' : 'neutral',
       done: release?.status === 'approved' || release?.status === 'rejected',
     },
@@ -329,7 +342,11 @@ export default function ReleaseGate({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-elevated/60 px-5 py-3">
-          <p className="text-xs text-muted">Records a decision only. No remote rollout runs.</p>
+          <p className="text-xs text-muted">
+            {remoteWrites
+              ? 'Approval sets prompt_variant candidate to 100% in Flagsmith.'
+              : 'Records a decision only. No remote rollout runs.'}
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             {!release && (
               <Button variant="primary" onClick={() => void requestApproval()} disabled={!experimentId || loading || busy}>
@@ -433,8 +450,8 @@ export default function ReleaseGate({
             <p className="text-xs text-muted">cl100k_base token counts</p>
           </div>
           <div className="flex items-center gap-2">
-            <Tag tone={xray?.source === 'flagsmith-cli' ? 'ok' : 'neutral'}>
-              {xray?.source === 'flagsmith-cli' ? 'live CLI' : 'offline sample'}
+            <Tag tone={xray?.source === 'live_cli' ? 'ok' : 'neutral'}>
+              {xray?.source === 'live_cli' ? 'live_cli' : 'offline sample'}
             </Tag>
             <Button size="sm" variant="ghost" className="w-7 px-0" onClick={onRefreshXray} disabled={xrayLoading} aria-label="Refresh Flagsmith X-Ray">
               <RefreshCw size={12} className={xrayLoading ? 'animate-spin' : ''} />
