@@ -36,3 +36,19 @@ def test_token_benchmark_reports_measured_counts(tmp_path: Path) -> None:
     assert "projection_tokens=" in result.stdout
     assert "tokens_saved=" in result.stdout
     assert "reduction_percent=" in result.stdout
+
+
+def test_skill_markdown_has_valid_agent_skills_frontmatter() -> None:
+    skill_path = ROOT / "skills" / "flagsmith-agent-canary" / "SKILL.md"
+    lines = skill_path.read_text(encoding="utf-8").splitlines()
+
+    assert lines[0] == "---"
+    closing_index = lines.index("---", 1)
+    assert closing_index > 1
+
+    frontmatter = lines[1:closing_index]
+    assert "name: flagsmith-agent-canary" in frontmatter
+    descriptions = [line for line in frontmatter if line.startswith("description:")]
+    assert len(descriptions) == 1
+    assert descriptions[0].split(":", 1)[1].strip()
+    assert "# Flagsmith Agent Canary" in lines[closing_index + 1 :]

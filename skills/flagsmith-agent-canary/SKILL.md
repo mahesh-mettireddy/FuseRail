@@ -1,3 +1,8 @@
+---
+name: flagsmith-agent-canary
+description: End-to-end Flagsmith CLI v2 workflow for AI agent canary rollouts, fail-closed CI gating, token-minimal Bayesian experiment audits (--json --jq), human-gated production promotion, and stale-flag cleanup PRs.
+---
+
 # Flagsmith Agent Canary
 
 Use this skill to inspect and safety-check a Flagsmith canary from a local agent or CI runner. The skill is offline-safe: missing credentials or the Flagsmith CLI must stop an operation rather than imply success.
