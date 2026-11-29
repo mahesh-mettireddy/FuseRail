@@ -37,7 +37,7 @@ class FlagsmithSDK(Protocol):
     def flush_events(self) -> None: ...
 
 
-_TREATMENT_KEYS = frozenset({"treatment", "candidate"})
+_CONTROL_KEY = "control"
 
 
 def _variant_key(flag: object) -> str | None:
@@ -49,10 +49,15 @@ def _variant_key(flag: object) -> str | None:
     return key if isinstance(key, str) else None
 
 
-def _normalise_variant(key: str | None) -> str | None:
+def normalise_variant(key: str | None) -> str | None:
+    """Two-arm mapping: Flagsmith reserves "control" for the flag's own value, so any
+    other variant key is the candidate arm."""
     if key is None:
         return None
-    return "treatment" if key in _TREATMENT_KEYS else "control"
+    return "control" if key.strip().lower() == _CONTROL_KEY else "treatment"
+
+
+_normalise_variant = normalise_variant
 
 
 def _false_default(_feature_name: str) -> object:
@@ -179,9 +184,9 @@ class FlagsmithClient:
 
         return self._call_sdk(_variant, "Flagsmith experiment evaluation failed", None)
 
-    def experiment_assignment(self, feature_name: str, identifier: str) -> str | None:
-        """Evaluate an experiment flag and return the normalised variant only when the SDK
-        recorded an exposure (flag on, identity enrolled, variant assigned)."""
+    def experiment_variant_key(self, feature_name: str, identifier: str) -> str | None:
+        """Evaluate an experiment flag and return Flagsmith's raw variant key, only when the
+        SDK recorded an exposure (flag on, identity enrolled, variant assigned)."""
 
         def _assign(client: FlagsmithSDK) -> str | None:
             flag = client.get_experiment_flag(feature_name, identifier)
@@ -189,9 +194,13 @@ class FlagsmithClient:
             enrolled = getattr(experiment, "in_experiment", False)
             if not getattr(flag, "enabled", False) or not enrolled:
                 return None
-            return _normalise_variant(_variant_key(flag))
+            return _variant_key(flag)
 
         return self._call_sdk(_assign, "Flagsmith experiment evaluation failed", None)
+
+    def experiment_assignment(self, feature_name: str, identifier: str) -> str | None:
+        """Normalised arm ("control" / "treatment") for an enrolled identity, else None."""
+        return normalise_variant(self.experiment_variant_key(feature_name, identifier))
 
     def flush_events(self) -> bool:
         client = self._get_client()

@@ -173,6 +173,8 @@ class StreamExperimentEvent(StrictModel):
     flagsmith_live: bool = False
     flagsmith_events_queued: int = Field(default=0, ge=0)
     flagsmith_events_sent: int = Field(default=0, ge=0)
+    # Raw Flagsmith variant keys assigned so far, e.g. {"control": 151, "candidate": 149}.
+    flagsmith_variant_keys: dict[str, int] = Field(default_factory=dict)
 
 
 class SkillXrayResponse(StrictModel):

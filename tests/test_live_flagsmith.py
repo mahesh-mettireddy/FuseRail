@@ -311,10 +311,10 @@ def test_stream_sends_exposures_and_conversions_for_persistent_ids(monkeypatch) 
     def assign(feature: str, identifier: str) -> str:
         assert feature == "prompt_variant"
         exposures.append(identifier)
-        return "treatment" if int(identifier[-4:]) % 2 else "control"
+        return "candidate" if int(identifier[-4:]) % 2 else "control"
 
     monkeypatch.setattr(main_module.flagsmith, "mode", "live")
-    monkeypatch.setattr(main_module.flagsmith, "experiment_assignment", assign)
+    monkeypatch.setattr(main_module.flagsmith, "experiment_variant_key", assign)
     monkeypatch.setattr(
         main_module.flagsmith,
         "track_event",
@@ -333,12 +333,31 @@ def test_stream_sends_exposures_and_conversions_for_persistent_ids(monkeypatch) 
     assert flushes == [True], "events are flushed once, before the final payload"
     assert events[0]["flagsmith_events_sent"] == 0
     # Flagsmith's assignment drives the variant counts.
-    assert final["control"]["exposures"] + final["candidate"]["exposures"] == 40
+    assert final["control"]["exposures"] == 20
+    assert final["candidate"]["exposures"] == 20
+    assert final["flagsmith_variant_keys"] == {"control": 20, "candidate": 20}
+
+
+@pytest.mark.parametrize(
+    ("key", "arm"),
+    [
+        ("control", "control"),
+        ("Control", "control"),
+        ("candidate", "treatment"),
+        ("treatment", "treatment"),
+        ("variant_b", "treatment"),
+        (None, None),
+    ],
+)
+def test_any_non_control_variant_key_is_the_candidate_arm(key, arm) -> None:
+    from backend.flagsmith_client import normalise_variant
+
+    assert normalise_variant(key) == arm
 
 
 def test_stream_reports_zero_sent_when_flush_fails(monkeypatch) -> None:
     monkeypatch.setattr(main_module.flagsmith, "mode", "live")
-    monkeypatch.setattr(main_module.flagsmith, "experiment_assignment", lambda *_a: "control")
+    monkeypatch.setattr(main_module.flagsmith, "experiment_variant_key", lambda *_a: "control")
     monkeypatch.setattr(main_module.flagsmith, "track_event", lambda *_a: True)
     monkeypatch.setattr(main_module.flagsmith, "flush_events", lambda: False)
     final = _stream_events({"scenario": "clear_winner", "sessions": 20})[-1]

@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.bayesian import PosteriorComparison
 from backend.config import load_settings
 from backend.flagsmith_admin import FlagsmithAdmin
-from backend.flagsmith_client import FlagsmithClient
+from backend.flagsmith_client import FlagsmithClient, normalise_variant
 from backend.guardrails import extract_unprotected_pii, has_prompt_injection, redact_chaos_input
 from backend.pi_bridge import format_flagsmith_query_command, run_flagsmith_query
 from backend.redteam_sim import (
@@ -357,6 +357,7 @@ def _advance_sessions(
     rng: random.Random,
     scenario: Literal["clear_winner", "inconclusive_or_unsafe"],
     live: bool,
+    variant_keys: dict[str, int],
 ) -> int:
     """Run sessions [start, end). In live mode Flagsmith assigns each persistent identity's
     variant (recording the exposure) and receives its conversion events. Returns the number
@@ -364,7 +365,10 @@ def _advance_sessions(
     queued = 0
     for index in range(start, end):
         identifier = session_identifier(index)
-        assigned = flagsmith.experiment_assignment(_EXPERIMENT_FLAG, identifier) if live else None
+        raw_key = flagsmith.experiment_variant_key(_EXPERIMENT_FLAG, identifier) if live else None
+        assigned = normalise_variant(raw_key)
+        if raw_key is not None:
+            variant_keys[raw_key] = variant_keys.get(raw_key, 0) + 1
         outcome = step_simulation(state, index, rng, scenario=scenario, assigned_variant=assigned)
         if assigned is None:
             continue
@@ -389,12 +393,20 @@ async def stream_experiment(
         state = SimulationState()
         live = flagsmith.mode == "live"
         queued = 0
+        variant_keys: dict[str, int] = {}
         session_index = 0
         for batch_index, completed in enumerate(checkpoints):
             if batch_index:
                 await asyncio.sleep(delay)
             queued += await asyncio.to_thread(
-                _advance_sessions, state, session_index, completed, rng, scenario, live
+                _advance_sessions,
+                state,
+                session_index,
+                completed,
+                rng,
+                scenario,
+                live,
+                variant_keys,
             )
             session_index = completed
             result = await asyncio.to_thread(
@@ -420,6 +432,7 @@ async def stream_experiment(
                     "flagsmith_live": live and queued > 0,
                     "flagsmith_events_queued": queued,
                     "flagsmith_events_sent": sent,
+                    "flagsmith_variant_keys": dict(variant_keys),
                 }
             )
             yield f"data: {event.model_dump_json()}\n\n"
