@@ -1,34 +1,34 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
 
+export type Tone = 'neutral' | 'ok' | 'warn' | 'bad';
+
 type CardProps = HTMLAttributes<HTMLDivElement> & { children: ReactNode };
 
 export function Card({ children, className = '', ...props }: CardProps) {
   return (
-    <div
-      className={`rounded-xl border border-line bg-panel shadow-[0_12px_40px_rgba(0,0,0,0.16)] ${className}`}
-      {...props}
-    >
+    <div className={`rounded-lg border border-white/[0.08] bg-surface ${className}`} {...props}>
       {children}
     </div>
   );
 }
 
-interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
-  tone?: 'neutral' | 'mint' | 'amber' | 'danger';
+const tagTones: Record<Tone, string> = {
+  neutral: 'border-white/[0.08] text-zinc-400',
+  ok: 'border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-400',
+  warn: 'border-amber-500/30 bg-amber-500/[0.08] text-amber-400',
+  bad: 'border-red-500/30 bg-red-500/[0.08] text-red-400',
+};
+
+interface TagProps extends HTMLAttributes<HTMLSpanElement> {
+  tone?: Tone;
   children: ReactNode;
 }
 
-const badgeTones = {
-  neutral: 'border-line bg-white/[0.04] text-muted',
-  mint: 'border-mint/20 bg-mint/10 text-mint',
-  amber: 'border-amber/20 bg-amber/10 text-amber',
-  danger: 'border-danger/20 bg-danger/10 text-danger',
-};
-
-export function Badge({ children, className = '', tone = 'neutral', ...props }: BadgeProps) {
+/** Compact monospace state tag. Use only for real operational state. */
+export function Tag({ children, className = '', tone = 'neutral', ...props }: TagProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] ${badgeTones[tone]} ${className}`}
+      className={`inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.04em] ${tagTones[tone]} ${className}`}
       {...props}
     >
       {children}
@@ -36,26 +36,75 @@ export function Badge({ children, className = '', tone = 'neutral', ...props }: 
   );
 }
 
+const dotTones: Record<Tone, string> = {
+  neutral: 'bg-zinc-600',
+  ok: 'bg-emerald-500',
+  warn: 'bg-amber-500',
+  bad: 'bg-red-500',
+};
+
+export function Dot({ tone = 'neutral', className = '' }: { tone?: Tone; className?: string }) {
+  return <span aria-hidden="true" className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${dotTones[tone]} ${className}`} />;
+}
+
+export function SectionLabel({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return (
+    <p className={`text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500 ${className}`}>
+      {children}
+    </p>
+  );
+}
+
+const calloutTones: Record<Exclude<Tone, 'ok'>, string> = {
+  neutral: 'border-zinc-600 bg-white/[0.02] text-zinc-300',
+  warn: 'border-amber-500 bg-amber-500/[0.06] text-amber-100',
+  bad: 'border-red-500 bg-red-500/[0.06] text-red-200',
+};
+
+interface CalloutProps extends HTMLAttributes<HTMLDivElement> {
+  tone?: Exclude<Tone, 'ok'>;
+  children: ReactNode;
+}
+
+/** Restrained left-bordered note for warnings and errors. */
+export function Callout({ tone = 'warn', children, className = '', ...props }: CalloutProps) {
+  return (
+    <div className={`border-l-2 px-3 py-2 text-[13px] leading-5 ${calloutTones[tone]} ${className}`} {...props}>
+      {children}
+    </div>
+  );
+}
+
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'success';
+  size?: 'sm' | 'md';
 }
 
 const buttonVariants = {
-  primary: 'bg-mint text-[#07120d] hover:bg-[#8aebc4]',
-  secondary: 'border border-line bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]',
-  danger: 'border border-danger/30 bg-danger/10 text-danger hover:bg-danger/20',
-  ghost: 'text-muted hover:bg-white/[0.05] hover:text-white',
+  primary: 'bg-zinc-50 text-zinc-950 hover:bg-zinc-200',
+  secondary: 'border border-white/[0.1] bg-white/[0.03] text-zinc-200 hover:bg-white/[0.06]',
+  ghost: 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100',
+  danger: 'border border-red-500/40 text-red-400 hover:bg-red-500/10',
+  success: 'bg-emerald-600 text-white hover:bg-emerald-500',
+};
+
+const buttonSizes = {
+  sm: 'h-7 px-2.5 text-xs',
+  md: 'h-8 px-3 text-[13px]',
 };
 
 export function Button({
   children,
   className = '',
   variant = 'secondary',
+  size = 'md',
+  type = 'button',
   ...props
 }: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint/60 disabled:cursor-not-allowed disabled:opacity-50 ${buttonVariants[variant]} ${className}`}
+      type={type}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:cursor-not-allowed disabled:opacity-40 ${buttonVariants[variant]} ${buttonSizes[size]} ${className}`}
       {...props}
     >
       {children}
@@ -63,22 +112,22 @@ export function Button({
   );
 }
 
-export function Terminal({
-  children,
-  title = 'fuserail · replay',
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
 }: {
-  children: ReactNode;
-  title?: string;
+  title: string;
+  subtitle: string;
+  actions?: ReactNode;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-[#0a0c11] font-mono text-xs">
-      <div className="flex items-center gap-1.5 border-b border-line px-3 py-2">
-        <span className="h-2 w-2 rounded-full bg-danger/80" />
-        <span className="h-2 w-2 rounded-full bg-amber/80" />
-        <span className="h-2 w-2 rounded-full bg-mint/80" />
-        <span className="ml-2 text-[10px] text-muted">{title}</span>
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="min-w-0">
+        <h1 className="text-lg font-semibold tracking-tight text-zinc-50">{title}</h1>
+        <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
       </div>
-      <div className="p-3 text-slate-300">{children}</div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }

@@ -1,5 +1,5 @@
-import { Activity, FlaskConical, Gauge, Radio, RefreshCw, Shield } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+
 import {
   api,
   parseStreamEvent,
@@ -17,16 +17,8 @@ import {
 import CanaryExperiment from './components/CanaryExperiment';
 import LiveSandbox from './components/LiveSandbox';
 import ReleaseGate from './components/ReleaseGate';
-import TopFuseBar from './components/TopFuseBar';
-import { Badge, Button } from './components/ui';
-
-type View = 'sandbox' | 'canary' | 'release';
-
-const views: { id: View; label: string; icon: typeof Shield }[] = [
-  { id: 'sandbox', label: 'Live Sandbox', icon: Shield },
-  { id: 'canary', label: 'Canary Experiment', icon: FlaskConical },
-  { id: 'release', label: 'Release Gate', icon: Gauge },
-];
+import TopFuseBar, { type View } from './components/TopFuseBar';
+import { Button, Callout } from './components/ui';
 
 const closedFlags: Flags = {
   support_agent_enabled: false,
@@ -161,7 +153,7 @@ export default function App() {
         const payload: unknown = JSON.parse(event.data);
         const next = parseStreamEvent(payload);
         setLiveEvent(next);
-        setFeed((current) => [...current, next.event_log_line].slice(-5));
+        setFeed((current) => [...current, next.event_log_line].slice(-40));
         if (next.completed_sessions >= next.total_sessions) {
           source.close();
           if (streamSourceRef.current === source) streamSourceRef.current = null;
@@ -256,15 +248,25 @@ export default function App() {
 
   const flags = health?.flags ?? closedFlags;
   const mode = health?.mode ?? 'unavailable';
-  const selectedView = views.find((item) => item.id === view);
   const activeExperimentId = liveEvent?.experiment_id ?? experiment?.experiment_id ?? null;
   const activeDecision = liveEvent?.decision ?? experiment?.decision ?? null;
   const activeGuardrailTripped =
     liveEvent?.guardrail_tripped ??
     (experiment ? experiment.treatment.violation_rate > experiment.control.violation_rate : false);
+  const activeInterval = liveEvent
+    ? { low: liveEvent.ci_low_95, high: liveEvent.ci_high_95, unit: 'relative' as const }
+    : experiment
+      ? {
+          low: experiment.credible_interval.lower * 100,
+          high: experiment.credible_interval.upper * 100,
+          unit: 'pp' as const,
+        }
+      : null;
+  const activeWinProbability =
+    liveEvent?.win_probability ?? experiment?.probability_treatment_beats_control ?? null;
 
   return (
-    <div className="min-h-screen bg-canvas text-slate-100">
+    <div className="min-h-screen bg-canvas text-zinc-300">
       <TopFuseBar
         flags={flags}
         mode={mode}
@@ -272,64 +274,18 @@ export default function App() {
         underAttack={chaosLoading}
         onToggleKillSwitch={() => void onKillSwitch()}
         busy={busy}
+        view={view}
+        onViewChange={setView}
       />
-      <main className="mx-auto max-w-[1440px] px-4 pb-12 pt-6 md:px-8 md:pt-8">
-        <div className="mb-6 flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="mint"><Activity size={11} />agent control plane</Badge>
-              <Badge tone="neutral">open source · offline-ready</Badge>
-            </div>
-            <h1 className="mt-4 text-2xl font-semibold tracking-tight text-white md:text-[30px]">
-              Safety switchboard<span className="text-mint">.</span>
-            </h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
-              Gate tools, redact sensitive data, measure policy variants, and require a human at the release boundary.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-muted">
-            <span className={`h-1.5 w-1.5 rounded-full ${mode === 'live' ? 'bg-mint shadow-glow' : mode === 'unavailable' ? 'bg-danger' : 'bg-amber'}`} />
-            {mode === 'live' ? 'Runtime connected' : mode === 'unavailable' ? 'Backend offline · fail-closed' : 'Fail-closed · offline replay'}
-          </div>
-        </div>
-
+      <main className="mx-auto max-w-[1280px] space-y-6 px-6 py-6">
         {apiError && (
-          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber/20 bg-amber/[0.05] px-4 py-3 text-xs text-amber">
-            <span className="flex items-center gap-2">
-              <Radio size={14} />
-              Backend unavailable — UI remains in a fail-closed state. {apiError}
-            </span>
-            <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => void refreshHealth()}>
-              <RefreshCw size={12} />
+          <Callout tone="bad" role="status" className="flex flex-wrap items-center justify-between gap-3">
+            <span className="min-w-0">Backend unreachable. UI stays fail-closed. <span className="text-red-300/70">{apiError}</span></span>
+            <Button size="sm" variant="secondary" onClick={() => void refreshHealth()}>
               Retry
             </Button>
-          </div>
+          </Callout>
         )}
-
-        <nav className="mb-5 flex flex-wrap gap-1 rounded-xl border border-line bg-panel p-1.5" aria-label="FuseRail views">
-          {views.map((item, index) => {
-            const Icon = item.icon;
-            const selected = view === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setView(item.id)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-medium transition-colors md:px-4 ${
-                  selected ? 'bg-white/[0.08] text-white shadow-sm' : 'text-muted hover:bg-white/[0.04] hover:text-slate-200'
-                }`}
-                aria-current={selected ? 'page' : undefined}
-              >
-                <Icon size={14} />
-                <span>{item.label}</span>
-                <span className="hidden font-mono text-[9px] text-muted sm:inline">0{index + 1}</span>
-              </button>
-            );
-          })}
-          <span className="ml-auto hidden items-center gap-1.5 px-3 text-[10px] uppercase tracking-[0.14em] text-muted md:flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-mint" />{selectedView?.label}
-          </span>
-        </nav>
 
         {view === 'sandbox' && (
           <LiveSandbox
@@ -363,6 +319,8 @@ export default function App() {
             experimentId={activeExperimentId}
             experimentDecision={activeDecision}
             guardrailTripped={activeGuardrailTripped}
+            interval={activeInterval}
+            winProbability={activeWinProbability}
             release={release}
             loading={releaseLoading}
             error={releaseError}
@@ -378,9 +336,9 @@ export default function App() {
             }}
           />
         )}
-        <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-[10px] text-muted">
-          <span>FuseRail · runtime safety for AI agents</span>
-          <span className="font-mono">DefaultFlag(False) · 2s refresh · HITL required</span>
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs text-zinc-600">
+          <span>FuseRail · open-source runtime safety for AI agents</span>
+          <span className="font-mono text-[11px]">MIT</span>
         </footer>
       </main>
     </div>
