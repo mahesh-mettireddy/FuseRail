@@ -132,7 +132,7 @@ _CLEANUP_DIFF = """diff --git a/backend/llm_router.py b/backend/llm_router.py
 +    "You are a concise support assistant. Offer clear next steps, follow the established "
 +    "safety policy, and never claim actions that were not performed."
 +)
-@@ -80,2 +74,2 @@
+@@ -96,2 +90,2 @@
 -def respond(message: str, settings: Settings, prompt_variant: str = "control") -> LLMResponse:
 -    system_instruction = _PROMPT_VARIANTS.get(prompt_variant, _PROMPT_VARIANTS["control"])
 +def respond(message: str, settings: Settings) -> LLMResponse:

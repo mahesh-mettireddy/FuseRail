@@ -382,7 +382,12 @@ def test_cleanup_diff_matches_current_source_lines() -> None:
     agent_lines = (root / "backend" / "support_agent.py").read_text(encoding="utf-8").splitlines()
 
     assert llm_lines[9] == "_PROMPT_VARIANTS = {"
-    assert llm_lines[79].startswith("def respond(")
+    respond_def_line = next(
+        number
+        for number, line in enumerate(llm_lines, start=1)
+        if line.startswith("def respond(")
+    )
+    assert f"@@ -{respond_def_line},2 +{respond_def_line - 6},2 @@" in _CLEANUP_DIFF
     variant_line = next(
         number
         for number, line in enumerate(agent_lines, start=1)

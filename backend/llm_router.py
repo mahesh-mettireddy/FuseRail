@@ -45,15 +45,31 @@ def _gemini_response(message: str, api_key: str, system_instruction: str) -> str
         logger.info("Google GenAI SDK unavailable; continuing to the next provider")
         return None
     try:
-        response = genai.Client(api_key=api_key).models.generate_content(
-            model="gemini-2.5-flash",
-            contents=message,
-            config=types.GenerateContentConfig(system_instruction=system_instruction),
-        )
-        return response.text or None
+        # Keep the Client referenced for the whole call. A chained temporary
+        # (`genai.Client(...).models.generate_content(...)`) leaves nothing holding the
+        # Client, and its __del__ closes the shared HTTP client mid-request.
+        with genai.Client(api_key=api_key) as client:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=message,
+                config=types.GenerateContentConfig(system_instruction=system_instruction),
+            )
+            text = response.text
+        return text or None
     except (APIError, OSError, TimeoutError, ValueError) as exc:
         logger.warning("Gemini request failed: %s", type(exc).__name__)
         return None
+    except RuntimeError as exc:
+        # httpx raises a bare RuntimeError for a closed client. Fall back for that one
+        # failure only; any other RuntimeError is a real bug and must stay visible.
+        if not _is_closed_client_error(exc):
+            raise
+        logger.warning("Gemini request failed: client closed before the request completed")
+        return None
+
+
+def _is_closed_client_error(exc: RuntimeError) -> bool:
+    return "client has been closed" in str(exc).lower()
 
 
 def _groq_response(message: str, api_key: str, system_instruction: str) -> str | None:
